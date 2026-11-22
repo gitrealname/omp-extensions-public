@@ -10,7 +10,8 @@ Community extensions for the [Oh My Pi](https://github.com/can1357/oh-my-pi) cod
 |---|---|
 | [**config-overlay**](config-overlay/README.md) | Per-invocation settings overlay via `--config-overlay` CLI flag |
 | [**graphify**](graphify/README.md) | Knowledge graph extraction, querying, and community labeling |
-| [**mdreview**](mdreview/README.md) | Interactive markdown file review with annotation and AI chat |
+| [**mdreview**](mdreview/README.md) | Markdown review via the Plannotator annotation UI |
+| [**plannotator-compat**](plannotator-compat/README.md) | Resolution shims for the official Plannotator package, plus a `pi` launcher that surfaces omp in its Ask-AI picker |
 | [**slash_proxy**](slash_proxy/README.md) | Custom slash command proxy for OMP ⚠️ *experimental* |
 
 ## How OMP extensions work

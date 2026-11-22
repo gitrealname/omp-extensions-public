@@ -1,0 +1,9 @@
+{
+  "name": "@earendil-works/pi-agent-core",
+  "version": "0.0.0-omp-shim",
+  "private": true,
+  "type": "module",
+  "description": "omp shim: @earendil-works/pi-agent-core -> @oh-my-pi/pi-agent-core (omp fork)",
+  "main": "../../../../.oh-my-pi/packages/agent/src/index.ts",
+  "types": "../../../../.oh-my-pi/packages/agent/src/index.ts"
+}

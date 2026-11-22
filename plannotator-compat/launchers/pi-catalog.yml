@@ -1,0 +1,20 @@
+# Model catalog overlay for the `pi` launcher shim.
+#
+# Plannotator's Pi provider reads omp's model list over RPC
+# (`get_available_models`). omp caps a single RPC frame at 1 MiB
+# (`MAX_RPC_FRAME_BYTES`, modes/rpc/rpc-frame.ts), and the unfiltered list
+# serializes larger than that on a full catalog, so the reply is replaced by
+# `RPC response exceeded the transport limit` and Plannotator sees no models.
+#
+# `enabledModels` narrows the list omp advertises, which keeps the reply under
+# the cap. List the models you actually want in the Plannotator Ask-AI picker.
+# Copy this file to `~/.omp/agent/pi-catalog.yml` (or point OMP_PI_CATALOG at
+# your copy) and replace the entries. Omitting the key (or an empty list) means
+# "no filter" and brings the overflow back.
+enabledModels:
+  - "openrouter/@preset/glm53"
+  - "openrouter/@preset/glm53-flash"
+  - "openrouter/@preset/deep-seek4"
+  - "openrouter/@preset/deep-seek-flash-latest"
+  - "openrouter/@preset/hy3"
+  - "openrouter/@preset/mini-max-m3"

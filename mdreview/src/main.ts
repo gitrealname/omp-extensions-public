@@ -1,194 +1,297 @@
 /**
- * mdreview extension — interactive markdown review with annotation and AI chat.
+ * mdreview extension — thin backward-compatible wrapper over Plannotator.
  *
- * Registers the /mdreview slash command. Dispatch via slash_proxy.
+ * Registers one command, `/mdreview`, and forwards it to the Plannotator
+ * pi-extension's annotation flow:
  *
- * AI chat routes through the main session (no subprocess, no new agent):
- *   - pi.on("message_update") / pi.on("agent_end") registered at load time
- *   - activeSse holds the current browser SSE response when a chat query is in flight
- *   - pi.sendMessage({ triggerTurn: true }) drives inference from the HTTP handler
+ *   /mdreview <file.md> [--gate] [--json]
  *
- * Command handler is non-blocking — returns as soon as the browser opens.
- * Feedback injected via pi.sendMessage({ triggerTurn: true }) from the onDecision callback.
+ * The wrapper owns no HTTP server, no HTML and no chat sidebar. It parses the
+ * legacy argument surface, validates the path, then calls Plannotator's
+ * `openMarkdownAnnotation` exactly like Plannotator's own
+ * `/plannotator-annotate` command does. Feedback reaches the agent through
+ * `pi.sendUserMessage`, so the turn-starting behaviour matches the old
+ * `/mdreview` extension.
+ *
+ * Plannotator lives in a separate package, so it is loaded lazily through an
+ * absolute file URL. Nothing is imported at extension load time: a missing or
+ * unbuilt Plannotator degrades to a command-time error, never a load failure.
  */
 
-import { resolve as resolvePath } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import type { ServerResponse } from "node:http";
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { startMdReviewServer, type MdReviewDecision } from "./server";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 
-// ── HTML asset ────────────────────────────────────────────────────────────────
+// ── Usage ─────────────────────────────────────────────────────────────────────
 
-function loadHtml(): string {
-	const candidates = [
-		resolvePath(import.meta.dir ?? __dirname, "../assets/mdreview-ui.html"),
-		resolvePath(process.cwd(), "extensions/mdreview/assets/mdreview-ui.html"),
-	];
-	for (const p of candidates) {
-		if (existsSync(p)) return readFileSync(p, "utf-8");
-	}
-	throw new Error("mdreview: UI asset not found (mdreview-ui.html)");
+const USAGE = [
+	"Usage:",
+	"  /mdreview <file.md> [--gate] [--json]",
+	"  /mdreview --help",
+	"",
+	"Open a markdown file in the Plannotator browser annotation UI.",
+	"  --gate   hold the agent turn until the review is approved",
+	"  --json   accepted for compatibility; feedback goes to the agent, not stdout",
+	"",
+	"Full Plannotator command surface:",
+	"  /plannotator-plan-mode                                 toggle plan mode",
+	"  /plannotator-annotate <file.md | file.html | url | folder/> [--gate] [--json]",
+	"  /plannotator-review [--git | --gitbutler] [--base <ref>]  review current changes or a PR",
+	"  /plannotator-last [--gate]                             annotate the last assistant message",
+	"  /plannotator-inbox                                     open the Plannotator Inbox",
+].join("\n");
+
+// ── Plannotator module surface ────────────────────────────────────────────────
+
+interface AnnotateResult {
+	feedback: string;
+	exit?: boolean;
+	approved?: boolean;
 }
 
-// ── Open browser ──────────────────────────────────────────────────────────────
-
-function openInBrowser(url: string, browserPath?: string): void {
-	const { execFile } = require("node:child_process") as typeof import("node:child_process");
-	if (browserPath) { execFile(browserPath, [url]); return; }
-	const platform = process.platform;
-	if (platform === "win32") execFile("cmd", ["/c", "start", "", url]);
-	else if (platform === "darwin") execFile("open", [url]);
-	else execFile("xdg-open", [url]);
+interface PlannotatorBrowserModule {
+	hasPlanBrowserHtml(): boolean;
+	getStartupErrorMessage(err: unknown): string;
+	openMarkdownAnnotation(
+		ctx: unknown,
+		filePath: string,
+		markdown: string,
+		mode: "annotate",
+		folderPath?: string,
+		sourceInfo?: string,
+		sourceConverted?: boolean,
+		gate?: boolean,
+	): Promise<AnnotateResult>;
 }
 
-// ── Format decision as feedback ───────────────────────────────────────────────
+interface PlannotatorPromptsModule {
+	getAnnotateFileFeedbackPrompt(
+		runtime: string,
+		config: unknown,
+		vars: Record<string, string | undefined>,
+	): string;
+}
 
-function formatDecision(decision: MdReviewDecision, filePath: string): string {
-	// Normalize to forward slashes for LLM readability
-	const normalizedPath = filePath.replace(/\\/g, "/");
+interface PlannotatorConfigModule {
+	loadConfig(): unknown;
+}
 
-	if (decision.approved) return `The user approved: ${normalizedPath}`;
-	if (!decision.feedback && (!decision.annotations || decision.annotations.length === 0)) {
-		return `The user closed the review of ${normalizedPath} without providing feedback.`;
+interface PlannotatorRuntime {
+	hasPlanBrowserHtml(): boolean;
+	getStartupErrorMessage(err: unknown): string;
+	openMarkdownAnnotation(
+		ctx: unknown,
+		filePath: string,
+		markdown: string,
+		mode: "annotate",
+		folderPath?: string,
+		sourceInfo?: string,
+		sourceConverted?: boolean,
+		gate?: boolean,
+	): Promise<AnnotateResult>;
+	getAnnotateFileFeedbackPrompt(
+		runtime: string,
+		config: unknown,
+		vars: Record<string, string | undefined>,
+	): string;
+	loadConfig(): unknown;
+}
+
+const PLANNOTATOR_ENV = "MDREVIEW_PLANNOTATOR_DIR";
+const PLANNOTATOR_DEFAULT_DIR = "C:/Users/common/.omp/plugins/node_modules/@plannotator/pi-extension";
+
+// ── Plannotator loading ───────────────────────────────────────────────────────
+
+function plannotatorCandidates(): string[] {
+	const moduleDir = dirname(fileURLToPath(import.meta.url));
+	const fromEnv = (process.env[PLANNOTATOR_ENV] ?? "").trim();
+	return [
+		fromEnv,
+		// <repo>/omp-extensions-public/mdreview/src → official npm install
+		"C:/Users/common/.omp/plugins/node_modules/@plannotator/pi-extension",
+		PLANNOTATOR_DEFAULT_DIR,
+	].filter((candidate) => candidate.length > 0);
+}
+
+function findPlannotatorDir(): string | null {
+	for (const candidate of plannotatorCandidates()) {
+		if (!existsSync(candidate)) continue;
+		if (existsSync(join(candidate, "plannotator-browser.ts"))) return candidate;
+		// Allow the override to point straight at the module file.
+		if (/\.ts$/i.test(candidate) && existsSync(candidate)) return dirname(candidate);
+	}
+	return null;
+}
+
+async function importPlannotator(): Promise<PlannotatorRuntime> {
+	const dir = findPlannotatorDir();
+	if (!dir) {
+		throw new Error(
+			`plannotator pi-extension not found (looked for ${plannotatorCandidates().join(", ")}). ` +
+				`Set ${PLANNOTATOR_ENV} to its directory or register it in settings.json.`,
+		);
+	}
+	if (!existsSync(join(dir, "generated", "prompts.ts"))) {
+		throw new Error(
+			`plannotator is not built (${join(dir, "generated")} missing). Run 'bash vendor.sh' or 'bun run build' in ${dir}.`,
+		);
 	}
 
-	const rawFeedback = (typeof decision.feedback === "string" ? decision.feedback : "").trim();
+	const [browser, prompts, config] = (await Promise.all([
+		import(pathToFileURL(join(dir, "plannotator-browser.ts")).href),
+		import(pathToFileURL(join(dir, "generated", "prompts.ts")).href),
+		import(pathToFileURL(join(dir, "generated", "config.ts")).href),
+	])) as [PlannotatorBrowserModule, PlannotatorPromptsModule, PlannotatorConfigModule];
 
-	const lines: string[] = [`# Review: ${normalizedPath}`, ""];
+	return {
+		hasPlanBrowserHtml: () => browser.hasPlanBrowserHtml(),
+		getStartupErrorMessage: (err) => browser.getStartupErrorMessage(err),
+		openMarkdownAnnotation: (ctx, filePath, markdown, mode, folderPath, sourceInfo, sourceConverted, gate) =>
+			browser.openMarkdownAnnotation(ctx, filePath, markdown, mode, folderPath, sourceInfo, sourceConverted, gate),
+		getAnnotateFileFeedbackPrompt: (runtime, plannotatorConfig, vars) =>
+			prompts.getAnnotateFileFeedbackPrompt(runtime, plannotatorConfig, vars),
+		loadConfig: () => config.loadConfig(),
+	};
+}
 
-	if (rawFeedback) lines.push(rawFeedback);
+let runtimePromise: Promise<PlannotatorRuntime> | null = null;
 
-	lines.push("", "Please address the annotation feedback above.");
-	return lines.join("\n");
+/** Cached, but retried after a failure so a later build of plannotator is picked up. */
+function loadPlannotator(): Promise<PlannotatorRuntime> {
+	runtimePromise ??= importPlannotator().catch((err: unknown) => {
+		runtimePromise = null;
+		throw err;
+	});
+	return runtimePromise;
+}
+
+// ── Argument parsing ──────────────────────────────────────────────────────────
+
+interface ParsedArgs {
+	help: boolean;
+	gate: boolean;
+	json: boolean;
+	positionals: string[];
+	unknown: string[];
+}
+
+function parseArgs(raw: string): ParsedArgs {
+	const positionals: string[] = [];
+	const unknown: string[] = [];
+	let help = false;
+	let gate = false;
+	let json = false;
+
+	for (const token of (raw ?? "").trim().split(/\s+/).filter(Boolean)) {
+		if (token === "--help" || token === "-h") help = true;
+		else if (token === "--gate") gate = true;
+		else if (token === "--json") json = true;
+		else if (token.startsWith("-")) unknown.push(token);
+		else positionals.push(token);
+	}
+
+	return { help, gate, json, positionals, unknown };
+}
+
+function errorMessage(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
 }
 
 // ── Extension ─────────────────────────────────────────────────────────────────
 
 export default function mdreviewExtension(pi: ExtensionAPI): void {
-	const debug = (msg: string, meta?: Record<string, unknown>) => {
-		const v = (typeof Bun !== "undefined" ? (Bun.env as Record<string, string | undefined>) : process.env).OMP_EXTENSION_DEBUG;
-		if (v === "1" || v?.toUpperCase() === "TRUE") pi.logger.debug(`[mdreview] ${msg}`, { source: "mdreview", ...meta });
-	};
-
-	debug("loaded");
-
-	// ── AI chat streaming ──────────────────────────────────────────────────────
-	// activeSse is set when the browser has an open /api/ai/query SSE connection.
-	// isBrowserTurn gates forwarding so normal TUI turns are not sent to the browser.
-	let activeSse: ServerResponse | null = null;
-	let isBrowserTurn = false;
-
-	pi.on("message_update", (event: Record<string, unknown>) => {
-		if (!activeSse || !isBrowserTurn) return;
-		const ev = (event as { assistantMessageEvent?: { type?: string; delta?: string } }).assistantMessageEvent;
-		if (ev?.type === "text_delta" && typeof ev.delta === "string") {
-			try { activeSse.write(`data: ${JSON.stringify({ type: "text_delta", delta: ev.delta })}\n\n`); } catch { /* connection dropped */ }
-		}
-	});
-
-	pi.on("agent_end", () => {
-		if (!activeSse || !isBrowserTurn) return;
-		isBrowserTurn = false;
-		try { activeSse.write("data: [DONE]\n\n"); activeSse.end(); } catch { /* already closed */ }
-		activeSse = null;
-	});
-
-	// ── Active server reference ────────────────────────────────────────────────
-	let activeServer: Awaited<ReturnType<typeof startMdReviewServer>> | null = null;
-
-	pi.on("session_shutdown", async () => {
-		activeServer?.stop();
-		activeServer = null;
-	});
-
-	// ── /mdreview command ──────────────────────────────────────────────────────
 	pi.registerCommand("mdreview", {
-		description: "Open a markdown file for interactive review with annotation and AI chat",
-		argumentHint: "<file-path>",
-		inlineHint: "<file-path>",
-		handler: async (args, ctx) => {
-			const filePath = args.trim();
-			if (!filePath) { ctx.ui.notify("Usage: /mdreview <path-to-file.md>", "error"); return; }
+		description: "Open a markdown file in the Plannotator browser annotation UI",
+		handler: async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
+			const parsed = parseArgs(args);
 
-			const resolvedPath = resolvePath(ctx.cwd, filePath);
-			if (!existsSync(resolvedPath)) { ctx.ui.notify(`mdreview: file not found: ${resolvedPath}`, "error"); return; }
-
-			let markdown: string;
-			try { markdown = readFileSync(resolvedPath, "utf-8"); }
-			catch (err) { ctx.ui.notify(`mdreview: cannot read file: ${err instanceof Error ? err.message : String(err)}`, "error"); return; }
-
-			let htmlContent: string;
-			try { htmlContent = loadHtml(); }
-			catch (err) { ctx.ui.notify(`mdreview: ${err instanceof Error ? err.message : String(err)}`, "error"); return; }
-
-			// Stop any existing review session
-			activeServer?.stop();
-			activeSse = null;
-			isBrowserTurn = false;
-
-			// Security: per-session auth token for the local HTTP server
-			const token = randomUUID();
-
-			// Start server — non-blocking
-			try {
-				activeServer = await startMdReviewServer({
-					markdown,
-					filePath: resolvedPath,
-					htmlContent,
-					cwd: ctx.cwd,
-					token,
-					onAiQuery: (prompt, sseRes) => {
-						activeSse = sseRes;
-						isBrowserTurn = true;
-						debug("AI chat query", { promptLen: prompt.length });
-						pi.sendMessage(
-							{ customType: "mdreview-chat", content: prompt, display: true, attribution: "user" },
-							{ triggerTurn: true },
-						);
-					},
-					onActiveSseClosed: () => {
-						activeSse = null;
-						isBrowserTurn = false;
-					},
-					onDecision: (decision) => {
-						debug("decision received", { approved: decision.approved, exit: decision.exit });
-						activeServer?.stop();
-						activeServer = null;
-						activeSse = null;
-						isBrowserTurn = false;
-						ctx.ui.setStatus("mdreview", "");
-						if (decision.exit) {
-							ctx.ui.notify("Review session closed without feedback", "info");
-							return;
-						}
-						pi.sendMessage(
-							{ customType: "mdreview-feedback", content: formatDecision(decision, resolvedPath), display: true, attribution: "user" },
-							{ triggerTurn: true },
-						);
-					},
-					onNotify: (msg, type) => ctx.ui.notify(msg, type),
-					log: (msg) => debug(msg),
-				});
-			} catch (err) {
-				ctx.ui.notify(`mdreview: server failed to start: ${err instanceof Error ? err.message : String(err)}`, "error");
+			if (parsed.help) {
+				ctx.ui.notify(USAGE, "info");
+				return;
+			}
+			if (parsed.unknown.length > 0) {
+				ctx.ui.notify(`mdreview: unknown option(s): ${parsed.unknown.join(" ")}\n\n${USAGE}`, "error");
 				return;
 			}
 
-			// Inject document into session context (silent — no turn triggered)
-			pi.sendMessage({
-				customType: "mdreview-context",
-				content: `Reviewing: ${resolvedPath}\n\n${markdown}`,
-				display: false,
-				attribution: "system",
-			});
+			// Legacy syntax took the whole remainder as the path; joining keeps
+			// unquoted paths with spaces working.
+			const rawPath = parsed.positionals.join(" ").trim();
+			if (!rawPath) {
+				ctx.ui.notify(USAGE, "error");
+				return;
+			}
 
-			debug("server started", { url: activeServer.url });
-			ctx.ui.setStatus("mdreview", `Review open — ${activeServer.url}`);
-			openInBrowser(activeServer.url, (process.env.MDREVIEW_BROWSER ?? "").trim() || undefined);
+			const absolutePath = resolve(ctx.cwd, rawPath);
+			if (!existsSync(absolutePath)) {
+				ctx.ui.notify(`mdreview: file not found: ${absolutePath}`, "error");
+				return;
+			}
+			if (!/\.(md|mdx)$/i.test(absolutePath)) {
+				ctx.ui.notify(`mdreview: expected a .md or .mdx file: ${absolutePath}`, "error");
+				return;
+			}
 
-			// Return immediately — TUI is free
+			let markdown: string;
+			try {
+				markdown = readFileSync(absolutePath, "utf-8");
+			} catch (err) {
+				ctx.ui.notify(`mdreview: cannot read file: ${errorMessage(err)}`, "error");
+				return;
+			}
+
+			let plannotator: PlannotatorRuntime;
+			try {
+				plannotator = await loadPlannotator();
+			} catch (err) {
+				ctx.ui.notify(`mdreview: ${errorMessage(err)}`, "error");
+				return;
+			}
+
+			if (!plannotator.hasPlanBrowserHtml()) {
+				ctx.ui.notify(
+					"mdreview: annotation UI not available. Run 'bun run build' in the plannotator pi-extension directory.",
+					"error",
+				);
+				return;
+			}
+
+			ctx.ui.notify(`Opening annotation UI for ${rawPath}...`, "info");
+
+			try {
+				const result = await plannotator.openMarkdownAnnotation(
+					ctx,
+					absolutePath,
+					markdown,
+					"annotate",
+					undefined,
+					undefined,
+					false,
+					parsed.gate,
+				);
+
+				if (result.approved) {
+					ctx.ui.notify("Annotation approved.", "info");
+				} else if (result.exit) {
+					ctx.ui.notify("Annotation session closed.", "info");
+				} else if (result.feedback.trim()) {
+					pi.sendUserMessage(
+						plannotator.getAnnotateFileFeedbackPrompt("pi", plannotator.loadConfig(), {
+							fileHeader: "File",
+							filePath: absolutePath,
+							feedback: result.feedback,
+						}),
+					);
+				} else {
+					ctx.ui.notify("Annotation closed (no feedback).", "info");
+				}
+			} catch (err) {
+				ctx.ui.notify(
+					`mdreview: failed to start annotation UI: ${plannotator.getStartupErrorMessage(err)}`,
+					"error",
+				);
+			}
 		},
 	});
 }

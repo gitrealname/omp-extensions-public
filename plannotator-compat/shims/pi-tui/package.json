@@ -1,0 +1,9 @@
+{
+  "name": "@earendil-works/pi-tui",
+  "version": "0.0.0-omp-shim",
+  "private": true,
+  "type": "module",
+  "description": "omp shim: @earendil-works/pi-tui -> @oh-my-pi/pi-tui (omp fork)",
+  "main": "../../../../.oh-my-pi/packages/tui/src/index.ts",
+  "types": "../../../../.oh-my-pi/packages/tui/src/index.ts"
+}

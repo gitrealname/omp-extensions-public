@@ -1,0 +1,14 @@
+{
+  "name": "@local/omp-plannotator-compat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "omp compatibility overrides for the official @plannotator/pi-extension: maps @earendil-works/* imports to the omp fork's @oh-my-pi/* packages",
+  "license": "MIT",
+  "dependencies": {},
+  "overrides": {
+    "@earendil-works/pi-coding-agent": "file:./shims/pi-coding-agent",
+    "@earendil-works/pi-ai": "file:./shims/pi-ai",
+    "@earendil-works/pi-tui": "file:./shims/pi-tui",
+    "@earendil-works/pi-agent-core": "file:./shims/pi-agent-core"
+  }
+}

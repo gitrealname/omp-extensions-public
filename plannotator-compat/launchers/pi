@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Offer omp to Plannotator as the "Pi" agent provider (see pi.cmd for rationale).
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [ -x "$here/omp.exe" ]; then exe="$here/omp.exe"; else exe=omp; fi
+catalog=${OMP_PI_CATALOG:-$HOME/.omp/agent/pi-catalog.yml}
+if [ -f "$catalog" ]; then
+  exec "$exe" --config "$catalog" "$@"
+fi
+exec "$exe" "$@"

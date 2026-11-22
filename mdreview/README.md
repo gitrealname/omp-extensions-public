@@ -1,103 +1,96 @@
-# mdreview — Browser-Based Markdown Review
+# mdreview — Markdown Review (Plannotator wrapper)
 
-OMP external extension. Opens any markdown file in a browser UI with inline annotation tools and an AI chat sidebar.
+OMP external extension. `/mdreview <file.md>` opens the file in the Plannotator browser annotation UI and sends the resulting comments back to the agent as a new turn.
 
-Rendering patterns and CSS borrowed from [Plannotator](https://github.com/backnotprop/plannotator) by backnotprop (MIT / Apache-2.0).
+This extension is a thin wrapper. It has no HTTP server, no HTML and no chat sidebar of its own; every UI is Plannotator's.
 
 ---
 
-## Overview
-
-`/mdreview <file.md>` opens a file in a local browser UI with:
-
-- **Left panel**: Rendered markdown with inline annotation tools
-- **Right panel**: AI chat sidebar — dedicated OMP subprocess (`--mode rpc`) seeded with the document content; does **not** share conversation history with the main agent session
-
 ## Usage
 
-Say `.mdreview` or ask to review a file. The model invokes `/mdreview <absolute-path>` directly.
+Say `.mdreview`, or ask to review a file. The model invokes `/mdreview <absolute-path>`.
 
-Or run the command directly in TUI:
+Or run it in the TUI:
 
 ```
 /mdreview D:/path/to/file.md
+/mdreview D:/path/to/file.md --gate
+/mdreview --help
 ```
 
-Always use absolute paths.
+| Form | Effect |
+|---|---|
+| `/mdreview <file.md>` | Open the annotation UI |
+| `/mdreview <file.md> --gate` | Same, and hold the agent turn until the review is approved |
+| `/mdreview <file.md> --json` | Accepted for compatibility; feedback goes to the agent, not stdout |
+| `/mdreview --help` | Print usage |
+
+Only `.md` and `.mdx` files are accepted. Relative paths resolve against the session working directory.
+
+## Full Plannotator surface
+
+`/mdreview` covers markdown annotation only. For HTML files, URLs, folders, code review and plan mode, call Plannotator directly:
+
+| Command | Effect |
+|---|---|
+| `/plannotator-plan-mode` | Toggle plan mode |
+| `/plannotator-annotate <file.md \| file.html \| https://... \| folder/> [--gate] [--json]` | Annotate a file, URL or folder |
+| `/plannotator-review [--git \| --gitbutler] [--base <ref>] [--diff-type <type>]` | Code review of current changes, a directory or a PR URL |
+| `/plannotator-last [--gate]` | Annotate the last assistant message |
+| `/plannotator-inbox` | Open the Plannotator Inbox and brief the agent on it |
 
 ## Workflow
 
-1. Say `.mdreview` or `/mdreview <file>` — browser opens automatically
-2. Read the rendered markdown; select text to add inline comments
-3. Use the AI chat panel to discuss the document
-4. Click **Submit** to send annotations back to the agent
-5. Click **Close** to exit without sending
-6. Return to terminal — agent receives structured feedback and responds
+1. Run `/mdreview <file.md>`. The browser opens automatically.
+2. Select text and add inline comments.
+3. Submit the annotations. The browser closes.
+4. Return to the terminal. The agent receives the feedback and starts a new turn.
 
-## Inline Annotations
+## Requirements
 
-- Select text → comment box opens immediately
-- Choose a label: **suggestion**, **nit**, **question**, **issue**
-- Type comment, press Enter to save
-- Click **Send** on any annotation card to discuss with the AI
-- Click **×** to delete; **Esc** closes an open comment box
+Install the official package once; it registers itself through the plugin
+system, so it does **not** appear in `settings.json`:
 
-## Feedback Format
-
-Annotations submitted to the agent:
-
-```markdown
-# Review: filename.md
-
-### Line N (chars X-Y) — "selected text..."
-**label:** your comment
+```
+omp plugin install @plannotator/pi-extension
 ```
 
-Labels follow the [Conventional Comments](https://conventionalcomments.org) format.
+The wrapper then resolves Plannotator at
+`C:/Users/common/.omp/plugins/node_modules/@plannotator/pi-extension`
+(the default in `src/main.ts`). Register only this wrapper in
+`~/.omp/agent/settings.json`:
 
-## UI Controls
-
-| Control | Location | Purpose |
-|---|---|---|
-| `A-` / `A+` | Header | Adjust font size (8–48px), persisted in localStorage |
-| Sun/moon icon | Header | Toggle light/dark theme |
-| Submit | Header | Send all annotations to agent and close |
-| Close | Header | Close without sending |
-
-## Enable in OMP
-### `settings.json` (required — extension discovery)
-Add the extension path to `~/.omp/agent/settings.json`:
 ```json
 {
   "extensions": [
-    "D:/path/to/omp-extensions-public/mdreview"
+    "D:/.ai/OMP/src/omp-extensions-public/mdreview"
   ]
 }
 ```
-### `config.yml` (optional — model roles and custom settings)
 
-
-No mdreview-specific config is required. To set a custom browser for the review UI:
+Set `MDREVIEW_PLANNOTATOR_DIR` to use another install:
 
 ```yaml
 env:
-  MDREVIEW_BROWSER: "C:/Program Files/Google/Chrome/Application/chrome.exe"
+  MDREVIEW_PLANNOTATOR_DIR: "D:/path/to/@plannotator/pi-extension"
 ```
 
-If `MDREVIEW_BROWSER` is unset, the OS default browser is used.
+Running the official extension on an omp fork also needs the resolution
+overrides in `../plannotator-compat/`.
 
 ## Architecture
-- `/mdreview` command registered directly by this extension (no `slash_proxy` dependency)
-- `node:http` server on a random localhost port, shut down on decision or 10 min idle
-- AI chat routes through the **main agent session** — `pi.sendMessage({ triggerTurn: true })` drives inference; `message_update` and `agent_end` events stream responses to the browser via SSE. No subprocess, no new agent.
-- Document content injected into agent context before browser opens (silent, not displayed)
-- Feedback injected via `pi.sendMessage({ triggerTurn: true })` — triggers a new agent turn
+
+- `/mdreview` is registered directly by this extension. No `slash_proxy` hop is needed for TUI use.
+- Plannotator is imported lazily, on the first command, through an absolute `file://` URL. The extension always loads, even when Plannotator is missing or unbuilt. Resolution order: `MDREVIEW_PLANNOTATOR_DIR`, then `C:/Users/common/.omp/plugins/node_modules/@plannotator/pi-extension`, then the compiled-in default; a candidate counts only if `plannotator-browser.ts` sits beside it.
+- The wrapper imports three modules from that directory: `plannotator-browser.ts` (the UI server), `generated/prompts.ts` (feedback text) and `generated/config.ts`.
+- The command calls Plannotator's `openMarkdownAnnotation` with the same eight arguments as `/plannotator-annotate`, then applies the same result branches (approved / feedback / skipped).
+- Feedback is delivered with `pi.sendUserMessage(getAnnotateFileFeedbackPrompt(...))`, so it starts a turn like the original `/mdreview` did, and it reaches the **live** omp session — no subprocess.
+- An import is used rather than a forwarded slash command because the omp ExtensionAPI exposes command *registration* and listing metadata only; there is no dispatch entry point (`scheduleSlashCommand`, omp issue #1560).
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `src/main.ts` | Extension entry — registers `/mdreview` command, AI chat streaming |
-| `src/server.ts` | HTTP server, document serving, AI SSE forwarding, decision callbacks |
-| `assets/mdreview-ui.html` | Review UI SPA (edit without rebuild) |
-| `skills/mdreview/SKILL.md` | Skill — tells model when and how to invoke |
+| `src/main.ts` | Extension entry. Argument parsing, path validation, Plannotator delegation. |
+| `skills/mdreview/SKILL.md` | Skill. Tells the model when and how to invoke the command. |
+| `README.md` | This file. |

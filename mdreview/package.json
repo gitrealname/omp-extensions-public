@@ -1,7 +1,7 @@
 {
   "name": "@local/omp-mdreview",
-  "version": "1.0.0",
-  "description": "OMP extension: interactive markdown review with annotation and AI chat",
+  "version": "2.0.0",
+  "description": "OMP extension: backward-compatible /mdreview wrapper over the Plannotator annotation UI",
   "omp": {
     "extensions": ["./src/main.ts"]
   }
