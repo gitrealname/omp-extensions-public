@@ -35,7 +35,8 @@ export interface SweepResult {
 	live: number;
 }
 
-const TARGETS = new Set([".jsonl", ".json", ".log"]);
+/** Session transcripts, plus the markdown pages a memory store keeps. */
+const TARGETS = new Set([".jsonl", ".json", ".log", ".md"]);
 
 /** A file written this recently may belong to a session that is still running. */
 const LIVE_MS = 60_000;
