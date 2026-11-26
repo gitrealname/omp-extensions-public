@@ -1,18 +1,23 @@
 # plannotator-compat — omp overrides for the official Plannotator extension
 
 This package carries **no Plannotator code**. It is a ~10 KB compatibility
-layer (four shims, three launcher files) that lets the officially installed
+layer (three shims, three launcher files) that lets the officially installed
 `@plannotator/pi-extension` run on an omp fork and shows omp in its Ask-AI
 picker.
 
 ## Why it exists
 
 The official package imports `@earendil-works/pi-coding-agent`,
-`@earendil-works/pi-ai`, `@earendil-works/pi-tui` and
-`@earendil-works/pi-agent-core` (upstream Pi's npm scope). An omp fork
-provides the same packages under `@oh-my-pi/*`. The four `shims/` packages
-re-export the fork's sources under the `@earendil-works/*` names, and the
-`overrides` block in `package.json` redirects every resolution to them.
+`@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` (upstream Pi's
+npm scope). An omp fork provides the same packages under `@oh-my-pi/*`. The
+three `shims/` packages re-export the fork's sources under the
+`@earendil-works/*` names, and the `overrides` block in `package.json`
+redirects every resolution to them.
+
+There is no `pi-tui` shim: Plannotator 0.29.5 stopped importing
+`@earendil-works/pi-tui` (its one shortcut now uses the literal key id
+`"ctrl+alt+p"`), and omp 19.2 refuses to load an extension that imports a
+pi-tui package, so the shim could not be used even if it existed.
 
 The `pi-ai` shim additionally re-exports `Type` from
 `@oh-my-pi/omptype/src/typebox.ts`, because Plannotator uses
@@ -32,7 +37,6 @@ plannotator-compat/
 └── shims/
     ├── pi-coding-agent/  # main -> fork coding-agent src/index.ts
     ├── pi-ai/            # index.js re-exports fork ai + typebox Type
-    ├── pi-tui/           # main -> fork tui src/index.ts
     └── pi-agent-core/    # main -> fork agent src/index.ts
 ```
 
@@ -84,7 +88,6 @@ The shim is a plain launcher: `omp` invoked normally is unaffected.
      "overrides": {
        "@earendil-works/pi-coding-agent": "file:./shims/pi-coding-agent",
        "@earendil-works/pi-ai": "file:./shims/pi-ai",
-       "@earendil-works/pi-tui": "file:./shims/pi-tui",
        "@earendil-works/pi-agent-core": "file:./shims/pi-agent-core"
      }
    }
@@ -94,7 +97,7 @@ The shim is a plain launcher: `omp` invoked normally is unaffected.
    **absolute** fork paths, because a relative path cannot cross drives:
    `D:/.ai/OMP/src/.oh-my-pi/packages/{agent,ai,tui,coding-agent}/src/index.ts`
    and `.../omptype/src/typebox.ts`.
-4. Copy `pi-ai`, `pi-tui` and `pi-agent-core` from `~/.omp/plugins/shims/`
+4. Copy `pi-ai` and `pi-agent-core` from `~/.omp/plugins/shims/`
    into
    `~/.omp/plugins/node_modules/@plannotator/pi-extension/node_modules/@earendil-works/`.
    bun installs the peer dependency (`pi-coding-agent`) but not these three.
@@ -114,7 +117,7 @@ change (check `grep -rhoE "@earendil-works/[a-z-]+" <installed>/`).
 - The shims in this directory use **relative** paths
   (`../../../../.oh-my-pi/packages/...`), which assume
   `omp-extensions-public/` sits beside the fork checkout. If the fork
-  moves, update the four `main`/`types` paths.
+  moves, update the three `main`/`types` paths.
 - The installed copy at `~/.omp/plugins/shims/` uses **absolute** paths
   instead, because it lives on another drive where a relative path cannot
   reach the fork:
@@ -122,7 +125,7 @@ change (check `grep -rhoE "@earendil-works/[a-z-]+" <installed>/`).
 - `bun install` inside `~/.omp/plugins` preserves the overrides
   (they live in the root manifest, not in the installed package).
 - bun materialises the **peer** dependency only (`pi-coding-agent`). The
-  other three (`pi-ai`, `pi-tui`, `pi-agent-core`) are declared as
+  other two (`pi-ai`, `pi-agent-core`) are declared as
   devDependencies, so copy them into the extension's nested lookup
   directory:
   `~/.omp/plugins/node_modules/@plannotator/pi-extension/node_modules/@earendil-works/`.

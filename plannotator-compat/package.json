@@ -8,7 +8,6 @@
   "overrides": {
     "@earendil-works/pi-coding-agent": "file:./shims/pi-coding-agent",
     "@earendil-works/pi-ai": "file:./shims/pi-ai",
-    "@earendil-works/pi-tui": "file:./shims/pi-tui",
     "@earendil-works/pi-agent-core": "file:./shims/pi-agent-core"
   }
 }
