@@ -259,7 +259,9 @@ export const ROSTER_OFFLINE_SHOWN = 5;
 
 /**
  * One compact, scannable roster:
- *   aliased sessions FIRST (most recent activity first),
+ *   the caller's own row first, marked `* … — you` when `includeViewer` is set
+ *   (otherwise `viewerSid` is excluded entirely),
+ *   then aliased sessions (most recent activity first),
  *   then non-aliased live (most recent first),
  *   then offline — capped at ROSTER_OFFLINE_SHOWN, the rest collapses into a
  *   single "+N dormant hidden" line. `full=true` lists everything (escape
@@ -267,10 +269,19 @@ export const ROSTER_OFFLINE_SHOWN = 5;
  */
 export function formatRoster(
 	root: string,
-	opts: { viewerSid?: string; full?: boolean; showPid?: boolean; header?: string } = {},
+	opts: {
+		viewerSid?: string;
+		/** Keep the caller's own row, pinned on top and marked with `*`. */
+		includeViewer?: boolean;
+		full?: boolean;
+		showPid?: boolean;
+		header?: string;
+	} = {},
 ): string {
 	const now = Date.now();
-	const sessions = listSessions(root, now).filter(r => !opts.viewerSid || r.sid !== opts.viewerSid);
+	const all = listSessions(root, now);
+	const mine = opts.viewerSid ? all.find(r => r.sid === opts.viewerSid) : undefined;
+	const sessions = all.filter(r => !opts.viewerSid || r.sid !== opts.viewerSid);
 	const row = (r: (typeof sessions)[number]): string => {
 		const { entry, live } = r;
 		const status = live
@@ -286,7 +297,9 @@ export function formatRoster(
 	const aliased = sessions.filter(r => r.entry.aliases.length > 0).sort(byRecency);
 	const liveBare = sessions.filter(r => r.entry.aliases.length === 0 && r.live).sort(byRecency);
 	const offline = sessions.filter(r => r.entry.aliases.length === 0 && !r.live).sort(byRecency);
-	const rows: string[] = [...aliased, ...liveBare].map(row);
+	const rows: string[] = [];
+	if (mine && opts.includeViewer) rows.push(`* ${row(mine)} — you`);
+	rows.push(...[...aliased, ...liveBare].map(row));
 	const shownOffline = opts.full ? offline : offline.slice(0, ROSTER_OFFLINE_SHOWN);
 	for (const r of shownOffline) rows.push(row(r));
 	const hidden = offline.length - shownOffline.length;

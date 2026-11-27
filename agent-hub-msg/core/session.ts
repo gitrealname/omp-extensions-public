@@ -471,7 +471,13 @@ export class HubSession {
 	 * false when the identical text was injected since this boot.
 	 */
 	listText(full = false): { text: string; changed: boolean } {
-		const text = formatRoster(this.config.root, { showPid: true, full, header: "registered agent sessions:" });
+		const text = formatRoster(this.config.root, {
+			viewerSid: this.sid,
+			includeViewer: true,
+			showPid: true,
+			full,
+			header: "registered agent sessions:",
+		});
 		const hash = hashOf(text);
 		const changed = hash !== this.lastRosterHash;
 		this.lastRosterHash = hash;

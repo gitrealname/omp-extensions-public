@@ -290,6 +290,17 @@ describe("formatRoster", () => {
 		expect(text).not.toContain("[worker]");
 		expect(text).toContain("[old]");
 	});
+
+	it("includeViewer pins the viewer row on top, marked with '*'", () => {
+		seed();
+		const text = formatRoster(root, { viewerSid: S(2), includeViewer: true, full: true });
+		const lines = text.split("\n");
+		expect(lines[1].startsWith("* ")).toBe(true);   // header line, then the marked row
+		expect(lines[1]).toContain(S(2));
+		expect(lines[1]).toContain("[worker]");
+		expect(lines[1]).toContain("— you");
+		expect(text.split("[worker]").length - 1).toBe(1);        // not duplicated below
+	});
 });
 
 // ---- etiquette v4: broadcast targets + reminder age floor -------------------

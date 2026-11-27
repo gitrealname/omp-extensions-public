@@ -328,6 +328,21 @@ describe("roster dedupe", () => {
 		const third = session.listText();
 		expect(third.changed).toBe(true);
 	});
+
+	it("listText pins this session's own row on top, marked with '*' and keeping its alias", () => {
+		const { session } = makeSession();
+		const { addAlias } = require("../core/registry") as typeof import("../core/registry");
+		addAlias(root, SID, "me-ta");
+		const { text } = session.listText();
+		const lines = text.split("\n");
+		expect(lines[0]).toBe("registered agent sessions:");
+		expect(lines[1].startsWith("* ")).toBe(true);
+		expect(lines[1]).toContain(SID);
+		expect(lines[1]).toContain("[me-ta]");
+		expect(lines[1]).toContain("— you");
+		expect(text.split(SID).length - 1).toBe(1);       // pinned once, not repeated below
+		expect(text.split("[me-ta]").length - 1).toBe(1); // alias kept, not dropped or duplicated
+	});
 });
 
 describe("stale-thread split", () => {

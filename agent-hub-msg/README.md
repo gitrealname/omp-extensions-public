@@ -59,7 +59,7 @@ The LLM knows nothing about messaging until:
 |---|---|
 | `/msg` | Activate mail tools; inject instructions once |
 | `/msg instruct` | Force re-inject instructions (after compaction) |
-| `/msg list` | Roster: aliased sessions first (most recent first), then live, then the 5 most recent offline — the dormant tail collapses into `+N hidden`. `/msg list all` lists everything |
+| `/msg list` | Roster: **this session pinned on top, marked `* … — you`**, then aliased sessions (most recent first), then live, then the 5 most recent offline — the dormant tail collapses into `+N hidden`. `/msg list all` lists everything |
 | `/msg alias <name>` | Set this session's alias. Taking an alias another session owns creates a contested alias (does not resolve) — the typo guard |
 | `/msg alias <name> --force` | Handover: strip the alias from the old owner, set it here, and MOVE+MERGE that mailbox (frames dedupe by id; read/answered state unions; spooled bodies follow). Switch-then-merge order makes it crash-safe |
 | `/msg clear` | Drop this session's alias |
