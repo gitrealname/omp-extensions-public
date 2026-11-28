@@ -1,0 +1,11 @@
+{
+  "name": "@local/omp-compaction-ai-memory-summaries",
+  "version": "0.1.0",
+  "description": "OMP extension: record compaction summaries into ai-memory as a timestamped per-alias timeline",
+  "omp": {
+    "extensions": ["./src/main.ts"]
+  },
+  "scripts": {
+    "test": "bun test"
+  }
+}

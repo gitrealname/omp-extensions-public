@@ -1,0 +1,24 @@
+# Extension-owned config. Copy to ~/.omp/agent/compaction-summaries.yml.
+# This extension never reads or writes OMP settings.json or config.yml.
+
+enabled: true
+command: ai-memory      # resolved from PATH
+dataDir: null           # optional --data-dir for the CLI
+
+alias:
+  static: null          # explicit alias, highest priority
+  env: MSG_ALIAS        # environment variable to read
+  hubRegistry: true     # read-only lookup in ~/.omp/agent/msg/registry.json
+
+includeSubagents: false
+
+maxBodyBytes: 262144
+timeoutMs: 5000
+
+outbox:
+  enabled: true
+  maxEntries: 50
+
+# Additional regexes applied to summary text before storage.
+# Built-in credential patterns are always applied.
+redactPatterns: []
