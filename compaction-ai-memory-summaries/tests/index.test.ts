@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AiMemoryClient, CallResult } from "../src/client";
-import { refreshIndex } from "../src/index";
+import { refreshIndex } from "../src/timeline";
 
 function fakeClient(): { client: AiMemoryClient; written: Record<string, unknown> | null } {
 	const state: { written: Record<string, unknown> | null } = { written: null };

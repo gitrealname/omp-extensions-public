@@ -4,7 +4,7 @@ import { buildRecord } from "./capture";
 import { CliClient } from "./client";
 import { type Config, loadConfig } from "./config";
 import { resolveAlias } from "./identity";
-import { refreshIndex } from "./index";
+import { refreshIndex } from "./timeline";
 import { enqueueOutbox, flushOutbox } from "./outbox";
 import { normalizeAlias } from "./paths";
 import { formatRecall, recall } from "./recall";
