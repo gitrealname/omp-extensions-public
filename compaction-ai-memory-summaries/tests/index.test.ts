@@ -39,6 +39,13 @@ describe("index", () => {
 		expect(written.kind).toBe("compaction-index");
 	});
 
+	test("writes the index into the configured project", async () => {
+		const fake = fakeClient();
+		await refreshIndex(fake.client, "foo", "D:/tmp", { workspace: "default", project: "compactions" }, "America/New_York");
+		expect(fake.written).toMatchObject({ workspace: "default", project: "compactions" });
+		expect(String(fake.written!.body)).toContain("02/28/2026 19:00:00");
+	});
+
 	test("builds the anonymous index when no alias is given", async () => {
 		const fake = fakeClient();
 		const result = await refreshIndex(fake.client, null, "D:/tmp");

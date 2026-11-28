@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Config } from "./config";
-import { compactUtc, pagePath } from "./paths";
+import { compactUtc, humanUtc, pagePath } from "./paths";
 
 export interface CompactionEntry {
 	summary?: unknown;
@@ -88,6 +88,24 @@ function compactText(value: unknown): string {
 	return typeof value === "string" ? value.trim() : "";
 }
 
+export function pageArgs(record: PageRecord, cfg: Config): Record<string, unknown> {
+	const args: Record<string, unknown> = {
+		path: record.path,
+		title: record.title,
+		kind: record.kind,
+		tags: record.tags,
+		abstract: record.abstract,
+		body: record.body,
+	};
+	if (cfg.project) {
+		args.workspace = cfg.workspace ?? "default";
+		args.project = cfg.project;
+	} else {
+		args.session_id = record.session_id;
+	}
+	return args;
+}
+
 export function buildRecord(
 	entry: CompactionEntry,
 	sessionId: string,
@@ -108,18 +126,21 @@ export function buildRecord(
 			: redacted;
 	const hash = createHash("sha256").update(summary).digest("hex");
 	const label = alias ? `alias:${alias}` : `session ${sessionId.slice(0, 8)}`;
+	const human = humanUtc(timestamp, cfg.timezone);
+	const stampLabel = human ? `${timestamp} (${human})` : timestamp;
 	const abstract = redacted.replace(/\s+/g, " ").slice(0, 280);
 	const method = compactText(entry.method) || "—";
 	const tokensBefore = typeof entry.tokensBefore === "number" ? String(entry.tokensBefore) : "—";
 	const tokensAfter = typeof entry.tokensAfter === "number" ? String(entry.tokensAfter) : "—";
 	const body = [
-		`# Compaction ${timestamp} — ${label}`,
+		`# Compaction ${stampLabel} — ${label}`,
 		"",
 		"| Field | Value |",
 		"|---|---|",
 		`| session | ${sessionId} |`,
 		`| alias | ${alias ?? "—"} |`,
 		`| compacted_at | ${compactText(entry.timestamp)} |`,
+		`| compacted_at_local | ${human ? `${human} (${cfg.timezone})` : "—"} |`,
 		`| entry_id | ${entryId} |`,
 		`| method | ${method} |`,
 		`| tokens_before / after | ${tokensBefore} / ${tokensAfter} |`,
@@ -132,7 +153,7 @@ export function buildRecord(
 
 	return {
 		path: pagePath(alias, sessionId, timestamp, entryId),
-		title: `Compaction ${timestamp} — ${label}`,
+		title: `Compaction ${stampLabel} — ${label}`,
 		kind: "compaction-summary",
 		tags: ["compaction", `session:${sessionId}`, ...(alias ? [`alias:${alias}`] : [])],
 		session_id: sessionId,

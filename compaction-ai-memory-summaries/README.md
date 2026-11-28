@@ -13,7 +13,8 @@ The pages are browsable in the ai-memory web UI under the project page tree.
 
 - OMP with extension support (`-e <file>` or an entry in the extensions list).
 - For capture to land: a running ai-memory server reachable by the `ai-memory` CLI.
-- For capture to land: the ai-memory OMP hook extension active for the same project. `memory_write_page` rejects a `session_id` that is not registered to that project, so this ledger cannot write alone.
+- With the default cwd project, the ai-memory OMP hook extension must be active for the same project: `memory_write_page` rejects a `session_id` that is not registered to that project.
+- With `project` set, the ledger omits `session_id` and can write without that hook. The page keeps the session tag and body field.
 - Recommended: [agent-hub-msg](../agent-hub-msg/README.md). It maintains the alias registry that this extension reads (read-only). Without it, set `alias.static` or `MSG_ALIAS`; otherwise compactions land in `_anonymous`.
 
 ## Configuration
@@ -30,6 +31,9 @@ Set `COMPACTION_SUMMARIES_CONFIG` to use a different absolute path. See [`config
 enabled: true
 command: ai-memory
 dataDir: null
+workspace: null
+project: null
+timezone: America/New_York
 alias:
   static: null
   env: MSG_ALIAS
@@ -41,6 +45,31 @@ pending:
 ```
 
 The extension talks only to the `ai-memory` CLI. It never uses an MCP client.
+
+### Top-level `compactions` project
+
+Set `workspace` and `project` to write every compaction into one top-level ai-memory project:
+
+```yaml
+workspace: default
+project: compactions
+```
+
+The first write creates the project. `compaction_recall` and `compaction_index` then use that scope. Raw `memory_query` must pass `workspace: "default", project: "compactions"` (or `global: true`).
+
+Writes to a named project omit `session_id`, because the OMP session is registered to the cwd project. The page still carries the `session:<id>` tag and the session field in its body.
+
+### Timezone
+
+`timezone` is an IANA zone name. The default is `America/New_York`; `ET`, `ETC/ET`, `EST`, `EDT`, and `US/Eastern` are accepted aliases.
+
+Titles, page headings, recall output, and index lines show the compact UTC stamp followed by the local time in parentheses:
+
+```
+20261128T015921Z (11/28/2026 01:59:21)
+```
+
+An invalid zone logs a warning and falls back to UTC.
 
 ## Loading
 

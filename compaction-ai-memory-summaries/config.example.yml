@@ -5,6 +5,13 @@ enabled: true
 command: ai-memory      # resolved from PATH
 dataDir: null           # optional --data-dir for the CLI
 
+# Set both to write to one top-level project, e.g. default/compactions.
+# Leave null to use the cwd-derived project and session_id.
+workspace: null
+project: null
+
+timezone: America/New_York   # IANA zone; ET/ETC/ET accepted
+
 alias:
   static: null          # explicit alias, highest priority
   env: MSG_ALIAS        # environment variable to read

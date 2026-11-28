@@ -18,6 +18,9 @@ export interface Config {
 	enabled: boolean;
 	command: string;
 	dataDir: string | null;
+	workspace: string | null;
+	project: string | null;
+	timezone: string;
 	alias: AliasConfig;
 	includeSubagents: boolean;
 	maxBodyBytes: number;
@@ -30,6 +33,9 @@ export const DEFAULT_CONFIG: Config = {
 	enabled: true,
 	command: "ai-memory",
 	dataDir: null,
+	workspace: null,
+	project: null,
+	timezone: "America/New_York",
 	alias: { static: null, env: "MSG_ALIAS", hubRegistry: true },
 	includeSubagents: false,
 	maxBodyBytes: 262144,
@@ -68,6 +74,9 @@ export function mergeConfig(raw: unknown, base: Config = DEFAULT_CONFIG): Config
 		enabled: asBool(root.enabled, base.enabled),
 		command: asString(root.command, base.command) ?? base.command,
 		dataDir: asString(root.dataDir, base.dataDir),
+		workspace: asString(root.workspace, base.workspace),
+		project: asString(root.project, base.project),
+		timezone: asString(root.timezone, base.timezone) ?? base.timezone,
 		alias: {
 			static: asString(aliasRaw.static, base.alias.static),
 			env: asString(aliasRaw.env, base.alias.env) ?? base.alias.env,

@@ -21,6 +21,9 @@ describe("config", () => {
 			enabled: false,
 			command: "/opt/ai-memory",
 			dataDir: "/srv/memory",
+			workspace: "default",
+			project: "compactions",
+			timezone: "Europe/Paris",
 			alias: { static: "Foo", hubRegistry: false },
 			pending: { enabled: false, maxEntries: 5 },
 			redactPatterns: ["secret-\\w+"],
@@ -28,6 +31,9 @@ describe("config", () => {
 		expect(cfg.enabled).toBe(false);
 		expect(cfg.command).toBe("/opt/ai-memory");
 		expect(cfg.dataDir).toBe("/srv/memory");
+		expect(cfg.workspace).toBe("default");
+		expect(cfg.project).toBe("compactions");
+		expect(cfg.timezone).toBe("Europe/Paris");
 		expect(cfg.alias.static).toBe("Foo");
 		expect(cfg.alias.env).toBe(DEFAULT_CONFIG.alias.env);
 		expect(cfg.alias.hubRegistry).toBe(false);
@@ -40,6 +46,9 @@ describe("config", () => {
 		const loaded = loadConfig({ COMPACTION_SUMMARIES_CONFIG: path });
 		expect(loaded.error).toBeUndefined();
 		expect(loaded.config.enabled).toBe(true);
+		expect(loaded.config.workspace).toBeNull();
+		expect(loaded.config.project).toBeNull();
+		expect(loaded.config.timezone).toBe("America/New_York");
 	});
 
 	test("malformed config yields defaults and an error", () => {

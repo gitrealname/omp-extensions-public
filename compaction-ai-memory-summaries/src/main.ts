@@ -1,12 +1,12 @@
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { buildRecord } from "./capture";
+import { buildRecord, pageArgs } from "./capture";
 import { CliClient } from "./client";
 import { type Config, loadConfig } from "./config";
 import { resolveAlias } from "./identity";
 import { refreshIndex } from "./timeline";
 import { enqueuePending, flushPending } from "./pending";
-import { normalizeAlias } from "./paths";
+import { isValidTimezone, normalizeAlias } from "./paths";
 import { formatRecall, recall } from "./recall";
 
 const VERSION = "0.1.0";
@@ -21,6 +21,9 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 	const cfg: Config = loaded.config;
 	const log = (message: string) => pi.logger?.debug?.(`[compaction-ledger] ${message}`);
 	if (loaded.error) pi.logger?.warn?.(`[compaction-ledger] config ${loaded.path}: ${loaded.error}`);
+	if (!isValidTimezone(cfg.timezone)) {
+		pi.logger?.warn?.(`[compaction-ledger] invalid timezone ${cfg.timezone}; falling back to UTC`);
+	}
 	if (!cfg.enabled) {
 		log("disabled by config");
 		return;
@@ -42,15 +45,7 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 
 	const writeRecord = async (record: ReturnType<typeof buildRecord>, ctx: any, previousPath?: string) => {
 		if (!record) return;
-		const args: Record<string, unknown> = {
-			path: record.path,
-			title: record.title,
-			kind: record.kind,
-			tags: record.tags,
-			session_id: record.session_id,
-			abstract: record.abstract,
-			body: record.body,
-		};
+		const args = pageArgs(record, cfg);
 		if (previousPath) args.relations = { supersedes: [previousPath] };
 		const result = await client.call("memory_write_page", args, ctx.cwd);
 		if (!result.ok) {
@@ -140,7 +135,14 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 						full: params.full,
 						limit: params.limit,
 					},
-					{ sessionId, alias: aliasOf(ctx), cwd: ctx.cwd },
+					{
+						sessionId,
+						alias: aliasOf(ctx),
+						cwd: ctx.cwd,
+						workspace: cfg.workspace,
+						project: cfg.project,
+						timezone: cfg.timezone,
+					},
 				);
 				return { content: [{ type: "text", text: formatRecall(result) }], details: result };
 			} catch (error) {
@@ -168,7 +170,13 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 				};
 			}
 			try {
-				const result = await refreshIndex(client, alias, ctx.cwd);
+				const result = await refreshIndex(
+					client,
+					alias,
+					ctx.cwd,
+					{ workspace: cfg.workspace, project: cfg.project },
+					cfg.timezone,
+				);
 				return {
 					content: [{ type: "text", text: `Updated ${result.path} with ${result.pages} compaction page(s).` }],
 					details: result,

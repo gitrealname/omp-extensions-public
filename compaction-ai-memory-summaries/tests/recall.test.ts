@@ -55,6 +55,23 @@ describe("recall", () => {
 		expect(calls[0].args).toMatchObject({ tag: "session:abc" });
 	});
 
+	test("project scope targets the ledger project for query and read", async () => {
+		const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+		const result = await recall(
+			fakeClient(calls),
+			{ alias: "foo", full: true },
+			{ sessionId: "s1", alias: "foo", cwd: "D:/tmp", workspace: "default", project: "compactions", timezone: "Europe/Paris" },
+		);
+		expect(calls[0].args).toMatchObject({
+			workspace: "default",
+			project: "compactions",
+			path_prefix: "compactions/foo/",
+		});
+		expect(calls[1].args).toMatchObject({ workspace: "default", project: "compactions" });
+		expect(result.scope).toBe("compactions/alias foo");
+		expect(result.timezone).toBe("Europe/Paris");
+	});
+
 	test("as_of filters by the path stamp", async () => {
 		const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
 		const result = await recall(
@@ -72,6 +89,17 @@ describe("recall", () => {
 	});
 
 	test("formatRecall reports an empty scope", () => {
-		expect(formatRecall({ scope: "alias foo", hits: [] })).toBe("No compaction summaries for alias foo.");
+		expect(formatRecall({ scope: "alias foo", timezone: "UTC", hits: [] })).toBe(
+			"No compaction summaries for alias foo.",
+		);
+	});
+
+	test("formatRecall adds the configured local time", () => {
+		const text = formatRecall({
+			scope: "alias foo",
+			timezone: "America/New_York",
+			hits: [{ path: "compactions/foo/s1/20261127T124501Z-aaaaaaaa.md", stamp: "20261127T124501Z" }],
+		});
+		expect(text).toContain("## 20261127T124501Z (11/27/2026 07:45:01)");
 	});
 });

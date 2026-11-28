@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { compactUtc, entryShortId, indexPath, normalizeAlias, pagePath, pathStamp } from "../src/paths";
+import {
+	compactUtc,
+	entryShortId,
+	humanUtc,
+	indexPath,
+	isValidTimezone,
+	normalizeAlias,
+	normalizeTimezone,
+	pagePath,
+	pathStamp,
+} from "../src/paths";
 
 describe("paths", () => {
 	test("normalizes aliases and rejects unsafe values", () => {
@@ -14,6 +24,21 @@ describe("paths", () => {
 	test("formats compact UTC from ISO", () => {
 		expect(compactUtc("2026-11-27T12:45:01.123Z")).toBe("20261127T124501Z");
 		expect(compactUtc("not-a-date")).toBeNull();
+	});
+
+	test("formats compact UTC in the configured timezone", () => {
+		expect(humanUtc("20261127T124501Z", "America/New_York")).toBe("11/27/2026 07:45:01");
+		expect(humanUtc("20261127T124501Z", "Europe/Paris")).toBe("11/27/2026 13:45:01");
+		expect(humanUtc("20261127T124501Z", "ET")).toBe("11/27/2026 07:45:01");
+		expect(humanUtc("20261127T124501Z", "Not/AZone")).toBe("11/27/2026 12:45:01");
+		expect(humanUtc("bad", "UTC")).toBe("");
+	});
+
+	test("normalizes timezone aliases and validates zones", () => {
+		expect(normalizeTimezone(" ETC/ET ")).toBe("America/New_York");
+		expect(normalizeTimezone("Europe/Paris")).toBe("Europe/Paris");
+		expect(isValidTimezone("ET")).toBe(true);
+		expect(isValidTimezone("Not/AZone")).toBe(false);
 	});
 
 	test("derives the entry short id from hex", () => {

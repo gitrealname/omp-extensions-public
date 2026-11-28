@@ -1,5 +1,5 @@
 import type { AiMemoryClient } from "./client";
-import { normalizeAlias, pathStamp } from "./paths";
+import { humanUtc, normalizeAlias, pathStamp } from "./paths";
 
 export interface RecallArgs {
 	alias?: string;
@@ -20,6 +20,7 @@ export interface RecallHit {
 
 export interface RecallResult {
 	scope: string;
+	timezone: string;
 	hits: RecallHit[];
 }
 
@@ -47,7 +48,14 @@ export function extractHits(data: unknown): RecallHit[] {
 export async function recall(
 	client: AiMemoryClient,
 	args: RecallArgs,
-	context: { sessionId: string; alias: string | null; cwd: string },
+	context: {
+		sessionId: string;
+		alias: string | null;
+		cwd: string;
+		workspace?: string | null;
+		project?: string | null;
+		timezone?: string;
+	},
 ): Promise<RecallResult> {
 	const sessionId = args.session_id?.trim() || (!args.alias ? context.sessionId : "");
 	const alias = normalizeAlias(args.alias) ?? (!sessionId ? context.alias : null);
@@ -57,6 +65,10 @@ export async function recall(
 		kind: "compaction-summary",
 		limit: Math.min(limit * 4, 100),
 	};
+	const projectArgs = context.project
+		? { workspace: context.workspace ?? "default", project: context.project }
+		: {};
+	Object.assign(query, projectArgs);
 	let scope: string;
 	if (sessionId) {
 		query.tag = `session:${sessionId}`;
@@ -68,6 +80,7 @@ export async function recall(
 		scope = `session ${context.sessionId}`;
 		query.tag = `session:${context.sessionId}`;
 	}
+	if (context.project) scope = `${context.project}/${scope}`;
 	if (args.as_of?.trim()) query.as_of = args.as_of.trim();
 
 	const result = await client.call("memory_query", query, context.cwd, { timeoutMs: 30_000 });
@@ -82,19 +95,20 @@ export async function recall(
 
 	if (args.full) {
 		for (const hit of hits) {
-			const page = await client.call("memory_read_page", { path: hit.path }, context.cwd);
+			const page = await client.call("memory_read_page", { path: hit.path, ...projectArgs }, context.cwd);
 			const root = asRecord(page.data);
 			if (page.ok && root && typeof root.body === "string") hit.body = root.body;
 		}
 	}
-	return { scope, hits };
+	return { scope, timezone: context.timezone ?? "UTC", hits };
 }
 
 export function formatRecall(result: RecallResult): string {
 	if (result.hits.length === 0) return `No compaction summaries for ${result.scope}.`;
 	const lines = [`# Compaction summaries — ${result.scope}`, ""];
 	for (const hit of result.hits) {
-		lines.push(`## ${hit.stamp || hit.path}`);
+		const human = hit.stamp ? humanUtc(hit.stamp, result.timezone) : "";
+		lines.push(`## ${hit.stamp || hit.path}${human ? ` (${human})` : ""}`);
 		lines.push(`- path: ${hit.path}`);
 		if (hit.title) lines.push(`- title: ${hit.title}`);
 		if (hit.snippet) lines.push(`- excerpt: ${hit.snippet.replace(/\s+/g, " ").trim()}`);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildRecord } from "../src/capture";
+import { buildRecord, pageArgs } from "../src/capture";
 import { DEFAULT_CONFIG, mergeConfig } from "../src/config";
 
 const entry = {
@@ -17,6 +17,8 @@ describe("capture", () => {
 		expect(record.path).toBe("compactions/foo/sess-1/20261127T124501Z-01a21f4f.md");
 		expect(record.tags).toEqual(["compaction", "session:sess-1", "alias:foo"]);
 		expect(record.session_id).toBe("sess-1");
+		expect(record.title).toContain("20261127T124501Z (11/27/2026 07:45:01)");
+		expect(record.body).toContain("| compacted_at_local | 11/27/2026 07:45:01 (America/New_York) |");
 		expect(record.body).toContain("| method | soft |");
 		expect(record.body).toContain("| tokens_before / after | 1234 / 456 |");
 		expect(record.body).toContain("| git_head | — |");
@@ -54,6 +56,18 @@ describe("capture", () => {
 	test("rejects entries without summary or valid timestamp", () => {
 		expect(buildRecord({ ...entry, summary: "  " }, "s1", null, "D:/tmp", DEFAULT_CONFIG)).toBeNull();
 		expect(buildRecord({ ...entry, timestamp: "bad" }, "s1", null, "D:/tmp", DEFAULT_CONFIG)).toBeNull();
+	});
+
+	test("pageArgs targets a project without a session id", () => {
+		const record = buildRecord(entry, "sess-1", "foo", "D:/tmp", DEFAULT_CONFIG)!;
+		const args = pageArgs(record, mergeConfig({ workspace: "default", project: "compactions" }));
+		expect(args).toMatchObject({ workspace: "default", project: "compactions", path: record.path });
+		expect(args.session_id).toBeUndefined();
+	});
+
+	test("pageArgs keeps the session id for the cwd project", () => {
+		const record = buildRecord(entry, "sess-1", "foo", "D:/tmp", DEFAULT_CONFIG)!;
+		expect(pageArgs(record, DEFAULT_CONFIG)).toMatchObject({ session_id: "sess-1" });
 	});
 
 	test("truncates oversized summaries", () => {
