@@ -13,11 +13,12 @@ alias:
 includeSubagents: false
 
 maxBodyBytes: 262144
-timeoutMs: 5000
+timeoutMs: 30000
 
 pending:
   enabled: true
   maxEntries: 50
+  retryIntervalMs: 30000
 
 # Additional regexes applied to summary text before storage.
 # Built-in credential patterns are always applied.

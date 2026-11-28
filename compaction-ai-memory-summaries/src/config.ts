@@ -11,6 +11,7 @@ export interface AliasConfig {
 export interface PendingConfig {
 	enabled: boolean;
 	maxEntries: number;
+	retryIntervalMs: number;
 }
 
 export interface Config {
@@ -32,8 +33,8 @@ export const DEFAULT_CONFIG: Config = {
 	alias: { static: null, env: "MSG_ALIAS", hubRegistry: true },
 	includeSubagents: false,
 	maxBodyBytes: 262144,
-	timeoutMs: 5000,
-	pending: { enabled: true, maxEntries: 50 },
+	timeoutMs: 30000,
+	pending: { enabled: true, maxEntries: 50, retryIntervalMs: 30000 },
 	redactPatterns: [],
 };
 
@@ -78,6 +79,7 @@ export function mergeConfig(raw: unknown, base: Config = DEFAULT_CONFIG): Config
 		pending: {
 			enabled: asBool(pendingRaw.enabled, base.pending.enabled),
 			maxEntries: asPositiveInt(pendingRaw.maxEntries, base.pending.maxEntries),
+			retryIntervalMs: asPositiveInt(pendingRaw.retryIntervalMs, base.pending.retryIntervalMs),
 		},
 		redactPatterns: Array.isArray(root.redactPatterns)
 			? root.redactPatterns.filter((p): p is string => typeof p === "string" && p.length > 0)

@@ -78,13 +78,31 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 		await writeRecord(record, ctx, previous?.lastPath);
 	};
 
-	pi.on("session_start", (_event, ctx) => {
-		void flushPending(client, cfg)
-			.then(result => {
-				if (result.delivered > 0) log(`pending writes flushed: ${result.delivered} delivered, ${result.pending} pending`);
-			})
-			.catch(error => log(`pending write flush failed: ${String(error)}`));
-		void ctx;
+	let retryTimer: ReturnType<typeof setInterval> | undefined;
+	let flushing = false;
+	const flush = async (): Promise<void> => {
+		if (flushing) return;
+		flushing = true;
+		try {
+			const result = await flushPending(client, cfg);
+			if (result.delivered > 0) log(`pending writes flushed: ${result.delivered} delivered, ${result.pending} pending`);
+		} catch (error) {
+			log(`pending write flush failed: ${String(error)}`);
+		} finally {
+			flushing = false;
+		}
+	};
+
+	pi.on("session_start", () => {
+		void flush();
+	});
+	if (cfg.pending.enabled && cfg.pending.retryIntervalMs > 0) {
+		retryTimer = setInterval(() => void flush(), cfg.pending.retryIntervalMs);
+		retryTimer.unref?.();
+	}
+	pi.on("session_shutdown", () => {
+		if (retryTimer) clearInterval(retryTimer);
+		retryTimer = undefined;
 	});
 
 	pi.on("session_compact", async (event, ctx) => {

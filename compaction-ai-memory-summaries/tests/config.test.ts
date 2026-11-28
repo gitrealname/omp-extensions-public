@@ -31,7 +31,7 @@ describe("config", () => {
 		expect(cfg.alias.static).toBe("Foo");
 		expect(cfg.alias.env).toBe(DEFAULT_CONFIG.alias.env);
 		expect(cfg.alias.hubRegistry).toBe(false);
-		expect(cfg.pending).toEqual({ enabled: false, maxEntries: 5 });
+		expect(cfg.pending).toEqual({ enabled: false, maxEntries: 5, retryIntervalMs: 30000 });
 		expect(cfg.redactPatterns).toEqual(["secret-\\w+"]);
 	});
 
