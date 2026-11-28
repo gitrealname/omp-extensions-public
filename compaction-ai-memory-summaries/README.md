@@ -35,7 +35,7 @@ alias:
   env: MSG_ALIAS
   hubRegistry: true
 includeSubagents: false
-outbox:
+pending:
   enabled: true
   maxEntries: 50
 ```
@@ -59,8 +59,9 @@ Or register the directory in the OMP extensions list. Disable by removing it fro
 
 - Captures on `session_compact`. Subagent sessions are skipped by default.
 - Duplicate summaries (identical `content_sha256`) are skipped.
-- If the `ai-memory` CLI is missing or the server is unreachable, capture is skipped, a warning is logged, and the record is queued in the outbox. The extension keeps running.
-- A failed write goes to a bounded outbox (`~/.omp/agent/compaction-summaries/outbox.jsonl`) and is retried on the next `session_start`.
+- If the `ai-memory` CLI is missing or the server is unreachable, the write is skipped, a warning is logged, and the record is queued as a pending write. The extension keeps running.
+- Pending writes are a bounded local queue (`~/.omp/agent/compaction-summaries/pending-writes.jsonl`, default 50 records). The oldest record is dropped when the cap is exceeded. They are retried on the next `session_start`.
+- The cap applies only to writes that never reached ai-memory. Pages already stored in ai-memory are not deleted or aged out by this queue.
 - `timeoutMs` is the write budget; recall/index queries use at least 30 s because `memory_query` can be slow on a large store.
 - Summaries are stored verbatim except for built-in secret redaction and optional `redactPatterns`.
 - Never writes `sessions/<session_id>.md`; that page belongs to ai-memory consolidation.

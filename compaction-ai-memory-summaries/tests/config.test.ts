@@ -22,7 +22,7 @@ describe("config", () => {
 			command: "/opt/ai-memory",
 			dataDir: "/srv/memory",
 			alias: { static: "Foo", hubRegistry: false },
-			outbox: { enabled: false, maxEntries: 5 },
+			pending: { enabled: false, maxEntries: 5 },
 			redactPatterns: ["secret-\\w+"],
 		});
 		expect(cfg.enabled).toBe(false);
@@ -31,7 +31,7 @@ describe("config", () => {
 		expect(cfg.alias.static).toBe("Foo");
 		expect(cfg.alias.env).toBe(DEFAULT_CONFIG.alias.env);
 		expect(cfg.alias.hubRegistry).toBe(false);
-		expect(cfg.outbox).toEqual({ enabled: false, maxEntries: 5 });
+		expect(cfg.pending).toEqual({ enabled: false, maxEntries: 5 });
 		expect(cfg.redactPatterns).toEqual(["secret-\\w+"]);
 	});
 

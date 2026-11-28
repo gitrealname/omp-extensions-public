@@ -15,7 +15,7 @@ includeSubagents: false
 maxBodyBytes: 262144
 timeoutMs: 5000
 
-outbox:
+pending:
   enabled: true
   maxEntries: 50
 

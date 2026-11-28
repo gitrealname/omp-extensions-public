@@ -5,7 +5,7 @@ import { CliClient } from "./client";
 import { type Config, loadConfig } from "./config";
 import { resolveAlias } from "./identity";
 import { refreshIndex } from "./timeline";
-import { enqueueOutbox, flushOutbox } from "./outbox";
+import { enqueuePending, flushPending } from "./pending";
 import { normalizeAlias } from "./paths";
 import { formatRecall, recall } from "./recall";
 
@@ -54,8 +54,8 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 		if (previousPath) args.relations = { supersedes: [previousPath] };
 		const result = await client.call("memory_write_page", args, ctx.cwd);
 		if (!result.ok) {
-			pi.logger?.warn?.(`[compaction-ledger] write failed for ${record.path}: ${result.error}; queued in outbox`);
-			enqueueOutbox(cfg, { tool: "memory_write_page", args, cwd: ctx.cwd });
+			pi.logger?.warn?.(`[compaction-ledger] write failed for ${record.path}: ${result.error}; queued in pending writes`);
+			enqueuePending(cfg, { tool: "memory_write_page", args, cwd: ctx.cwd });
 			return;
 		}
 		state.set(record.session_id, { hash: record.hash, lastPath: record.path });
@@ -79,11 +79,11 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 	};
 
 	pi.on("session_start", (_event, ctx) => {
-		void flushOutbox(client, cfg)
+		void flushPending(client, cfg)
 			.then(result => {
-				if (result.delivered > 0) log(`outbox flushed: ${result.delivered} delivered, ${result.pending} pending`);
+				if (result.delivered > 0) log(`pending writes flushed: ${result.delivered} delivered, ${result.pending} pending`);
 			})
-			.catch(error => log(`outbox flush failed: ${String(error)}`));
+			.catch(error => log(`pending write flush failed: ${String(error)}`));
 		void ctx;
 	});
 

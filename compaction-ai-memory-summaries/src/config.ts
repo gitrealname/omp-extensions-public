@@ -8,7 +8,7 @@ export interface AliasConfig {
 	hubRegistry: boolean;
 }
 
-export interface OutboxConfig {
+export interface PendingConfig {
 	enabled: boolean;
 	maxEntries: number;
 }
@@ -21,7 +21,7 @@ export interface Config {
 	includeSubagents: boolean;
 	maxBodyBytes: number;
 	timeoutMs: number;
-	outbox: OutboxConfig;
+	pending: PendingConfig;
 	redactPatterns: string[];
 }
 
@@ -33,7 +33,7 @@ export const DEFAULT_CONFIG: Config = {
 	includeSubagents: false,
 	maxBodyBytes: 262144,
 	timeoutMs: 5000,
-	outbox: { enabled: true, maxEntries: 50 },
+	pending: { enabled: true, maxEntries: 50 },
 	redactPatterns: [],
 };
 
@@ -43,8 +43,8 @@ export function defaultConfigPath(env: Record<string, string | undefined> = Bun.
 	return join(homedir(), ".omp", "agent", "compaction-summaries.yml");
 }
 
-export function outboxPath(): string {
-	return join(homedir(), ".omp", "agent", "compaction-summaries", "outbox.jsonl");
+export function pendingPath(): string {
+	return join(homedir(), ".omp", "agent", "compaction-summaries", "pending-writes.jsonl");
 }
 
 function asBool(value: unknown, fallback: boolean): boolean {
@@ -62,7 +62,7 @@ function asPositiveInt(value: unknown, fallback: number): number {
 export function mergeConfig(raw: unknown, base: Config = DEFAULT_CONFIG): Config {
 	const root = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 	const aliasRaw = root.alias && typeof root.alias === "object" ? (root.alias as Record<string, unknown>) : {};
-	const outboxRaw = root.outbox && typeof root.outbox === "object" ? (root.outbox as Record<string, unknown>) : {};
+	const pendingRaw = root.pending && typeof root.pending === "object" ? (root.pending as Record<string, unknown>) : {};
 	return {
 		enabled: asBool(root.enabled, base.enabled),
 		command: asString(root.command, base.command) ?? base.command,
@@ -75,9 +75,9 @@ export function mergeConfig(raw: unknown, base: Config = DEFAULT_CONFIG): Config
 		includeSubagents: asBool(root.includeSubagents, base.includeSubagents),
 		maxBodyBytes: asPositiveInt(root.maxBodyBytes, base.maxBodyBytes),
 		timeoutMs: asPositiveInt(root.timeoutMs, base.timeoutMs),
-		outbox: {
-			enabled: asBool(outboxRaw.enabled, base.outbox.enabled),
-			maxEntries: asPositiveInt(outboxRaw.maxEntries, base.outbox.maxEntries),
+		pending: {
+			enabled: asBool(pendingRaw.enabled, base.pending.enabled),
+			maxEntries: asPositiveInt(pendingRaw.maxEntries, base.pending.maxEntries),
 		},
 		redactPatterns: Array.isArray(root.redactPatterns)
 			? root.redactPatterns.filter((p): p is string => typeof p === "string" && p.length > 0)
