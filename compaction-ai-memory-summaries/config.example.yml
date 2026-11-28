@@ -5,7 +5,7 @@ enabled: true
 command: ai-memory      # resolved from PATH
 dataDir: null           # optional --data-dir for the CLI
 
-# Set both to write to one top-level project, e.g. default/compactions.
+# Set both to write to a separate workspace, e.g. compactions/ledger.
 # Leave null to use the cwd-derived project and session_id.
 workspace: null
 project: null

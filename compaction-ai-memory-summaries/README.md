@@ -46,16 +46,16 @@ pending:
 
 The extension talks only to the `ai-memory` CLI. It never uses an MCP client.
 
-### Top-level `compactions` project
+### `compactions` workspace
 
-Set `workspace` and `project` to write every compaction into one top-level ai-memory project:
+Set `workspace` and `project` to write every compaction into a separate ai-memory workspace:
 
 ```yaml
-workspace: default
-project: compactions
+workspace: compactions
+project: ledger
 ```
 
-The first write creates the project. `compaction_recall` and `compaction_index` then use that scope. Raw `memory_query` must pass `workspace: "default", project: "compactions"` (or `global: true`).
+The first write creates the workspace and project. `compaction_recall` and `compaction_index` then use that scope. Raw `memory_query` must pass `workspace: "compactions", project: "ledger"` (or `global: true`).
 
 Writes to a named project omit `session_id`, because the OMP session is registered to the cwd project. The page still carries the `session:<id>` tag and the session field in its body.
 
