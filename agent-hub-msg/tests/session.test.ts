@@ -351,12 +351,12 @@ describe("stale-thread split", () => {
 		deliverMail(root, SID, f);
 		return f;
 	};
-	const answeredIds = (): Set<string> => {
-		const state = JSON.parse(fs.readFileSync(path.join(root, "inboxes", SID, "state.json"), "utf-8")) as { answeredIds: string[] };
-		return new Set(state.answeredIds);
+	const closedIds = (): Set<string> => {
+		const state = JSON.parse(fs.readFileSync(path.join(root, "inboxes", SID, "state.json"), "utf-8")) as { closedIds: string[] };
+		return new Set(state.closedIds);
 	};
 
-	it("a thread with no activity in the window is delivered inert: shown, never woken, answered", async () => {
+	it("a thread with no activity in the window is delivered inert: shown, never woken, closed", async () => {
 		const { session, injections } = makeSession({ env: { MSG_COLD_START_MS: "0" } });
 		const old = deliverOnly("stale work request", { ts: new Date(Date.now() - 4 * 60 * 60_000).toISOString() });
 		await session.deliverPending();
@@ -367,7 +367,7 @@ describe("stale-thread split", () => {
 		expect(inert[0].opts.triggerTurn).toBe(false);
 		expect(inert[0].content).toContain(old.id);
 		expect(inert[0].content).toContain("STALE");
-		expect(answeredIds()).toContain(old.id); // never resurfaces as a reminder
+		expect(closedIds()).toContain(old.id); // never resurfaces as a reminder
 	});
 
 	it("a fresh reply keeps the whole thread hot — old frame in it delivers normally", async () => {
@@ -396,8 +396,8 @@ describe("stale-thread split", () => {
 		for (const f of shown) expect(inert[0].content).toContain(f.id);
 		for (const f of hidden) expect(inert[0].content).not.toContain(f.id);
 		expect(inert[0].content).toContain("2 older stale messages suppressed");
-		const answered = answeredIds();
-		for (const f of frames) expect(answered).toContain(f.id); // suppressed too — never nag
+		const closed = closedIds();
+		for (const f of frames) expect(closed).toContain(f.id); // suppressed too — never nag
 	});
 
 	it("MSG_STALE_ACT_MS=0 disables the split — everything delivers hot", async () => {
@@ -422,12 +422,12 @@ describe("cold-start auto-close (v6)", () => {
 		deliverMail(root, SID, f);
 		return f;
 	};
-	const answeredIds = (): Set<string> => {
-		const state = JSON.parse(fs.readFileSync(path.join(root, "inboxes", SID, "state.json"), "utf-8")) as { answeredIds: string[] };
-		return new Set(state.answeredIds);
+	const closedIds = (): Set<string> => {
+		const state = JSON.parse(fs.readFileSync(path.join(root, "inboxes", SID, "state.json"), "utf-8")) as { closedIds: string[] };
+		return new Set(state.closedIds);
 	};
 
-	it("unread mail older than 1h is auto-closed: delivered+answered, never injected", async () => {
+	it("unread mail older than 1h is auto-closed: delivered+closed, never injected", async () => {
 		const { session, injections } = makeSession();
 		const old = deliverOnly("stale backlog", { ts: new Date(Date.now() - 90 * 60_000).toISOString() });
 		const fresh = deliverOnly("just now");
@@ -436,7 +436,7 @@ describe("cold-start auto-close (v6)", () => {
 		expect(bundles).toHaveLength(1);
 		expect(bundles[0].content).toContain(fresh.id);
 		expect(bundles[0].content).not.toContain(old.id);
-		expect(answeredIds()).toContain(old.id);
+		expect(closedIds()).toContain(old.id);
 	});
 
 	it("MSG_COLD_START_MS=0 disables auto-close — the backlog delivers", async () => {
@@ -453,7 +453,7 @@ describe("cold-start auto-close (v6)", () => {
 		const old = deliverOnly("stale backlog", { ts: new Date(Date.now() - 90 * 60_000).toISOString() });
 		await session.deliverPending();
 		expect(injections).toHaveLength(0);
-		expect(answeredIds()).toContain(old.id);
+		expect(closedIds()).toContain(old.id);
 	});
 });
 

@@ -11,6 +11,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { audit } from "./audit";
 
 /** Bodies longer than this are spooled to files/<id>.md (excerpt kept in frame). */
 export let INLINE_MAX = 255;
@@ -45,8 +46,12 @@ export interface MailFrame {
 export interface MailboxState {
 	deliveredUpTo: number;
 	readIds: string[];
-	/** Frame ids this session has replied to (or otherwise answered). */
+	/** Frame ids this session replied to. */
 	answeredIds: string[];
+	/** Frame ids consumed without a reply (cold start, stale, duplicate). */
+	closedIds: string[];
+	/** Frame ids the sender retracted before delivery. */
+	cancelledIds: string[];
 }
 
 export const MAX_READ_IDS = 1000;
@@ -105,11 +110,13 @@ export function mergeMailbox(root: string, fromSid: string, toSid: string): { mo
 		deliveredUpTo: Math.max(a.deliveredUpTo, b.deliveredUpTo),
 		readIds: cap(a.readIds, b.readIds),
 		answeredIds: cap(a.answeredIds, b.answeredIds),
+		closedIds: cap(a.closedIds, b.closedIds),
+		cancelledIds: cap(a.cancelledIds, b.cancelledIds),
 	});
 	try {
 		fs.rmSync(mboxPath(root, fromSid), { force: true });
 		fs.rmSync(statePath(root, fromSid), { force: true });
-		fs.rmdirSync(inboxDir(root, fromSid), { recursive: true });
+		fs.rmSync(inboxDir(root, fromSid), { recursive: true, force: true });
 	} catch {}
 	return { moved, skipped };
 }
@@ -144,9 +151,15 @@ function statePath(root: string, sid: string): string {
 export function readState(root: string, sid: string): MailboxState {
 	try {
 		const raw = JSON.parse(fs.readFileSync(statePath(root, sid), "utf-8")) as Partial<MailboxState>;
-		return { deliveredUpTo: raw.deliveredUpTo ?? 0, readIds: raw.readIds ?? [], answeredIds: raw.answeredIds ?? [] };
+		return {
+			deliveredUpTo: raw.deliveredUpTo ?? 0,
+			readIds: raw.readIds ?? [],
+			answeredIds: raw.answeredIds ?? [],
+			closedIds: raw.closedIds ?? [],
+			cancelledIds: raw.cancelledIds ?? [],
+		};
 	} catch {
-		return { deliveredUpTo: 0, readIds: [], answeredIds: [] };
+		return { deliveredUpTo: 0, readIds: [], answeredIds: [], closedIds: [], cancelledIds: [] };
 	}
 }
 
@@ -281,6 +294,7 @@ export function unreadFor(root: string, sid: string, me: string, sinceMs?: numbe
 	const { frames } = readMailbox(root, sid);
 	const state = readState(root, sid);
 	const readIds = new Set(state.readIds);
+	const cancelled = new Set(state.cancelledIds);
 	return frames
 		.slice(state.deliveredUpTo)
 		.filter(
@@ -288,6 +302,7 @@ export function unreadFor(root: string, sid: string, me: string, sinceMs?: numbe
 				frame.from !== me &&
 				(frame.to.includes(me) || frame.to.includes("all")) &&
 				!readIds.has(frame.id) &&
+				!cancelled.has(frame.id) &&
 				(sinceMs === undefined || Date.parse(frame.ts) >= sinceMs),
 		);
 }
@@ -297,10 +312,12 @@ export function unreadFor(root: string, sid: string, me: string, sinceMs?: numbe
  * Newest last. `sinceMs` (epoch ms) drops older frames when given.
  */
 export function allForMe(root: string, sid: string, me: string, sinceMs?: number): MailFrame[] {
+	const cancelled = new Set(readState(root, sid).cancelledIds);
 	return readMailbox(root, sid).frames.filter(
 		frame =>
 			frame.from !== me &&
 			(frame.to.includes(me) || frame.to.includes("all")) &&
+			!cancelled.has(frame.id) &&
 			(sinceMs === undefined || Date.parse(frame.ts) >= sinceMs),
 	);
 }
@@ -325,16 +342,20 @@ export function markDelivered(root: string, sid: string, ids: string[]): void {
 	const { frames, indexById } = readMailbox(root, sid);
 	const state = readState(root, sid);
 	const readIds = new Set(state.readIds);
+	const cancelled = new Set(state.cancelledIds);
 	for (const id of ids) readIds.add(id);
-	// Advance only past frames PROVEN delivered. A max-over-bundle cursor would
-	// jump past interleaved frames from other senders (A,B,A → cursor=3 skips
-	// B at 1) and slice them out of unreadFor forever — silent mail loss.
+	// Advance only past frames PROVEN delivered or cancelled. A max-over-bundle
+	// cursor would jump past interleaved frames from other senders (A,B,A →
+	// cursor=3 skips B at 1) and slice them out of unreadFor forever — silent
+	// mail loss.
 	let cursor = state.deliveredUpTo;
-	while (cursor < frames.length && readIds.has(frames[cursor].id)) cursor++;
+	while (cursor < frames.length && (readIds.has(frames[cursor].id) || cancelled.has(frames[cursor].id))) cursor++;
 	writeState(root, sid, {
 		deliveredUpTo: cursor,
-		readIds: trimReadIds([...readIds], cursor, indexById),
+		readIds: trimIds([...readIds], cursor, indexById),
 		answeredIds: state.answeredIds,
+		closedIds: state.closedIds,
+		cancelledIds: state.cancelledIds,
 	});
 }
 
@@ -345,8 +366,10 @@ export function markRead(root: string, sid: string, id: string): void {
 	if (state.readIds.includes(id)) return;
 	writeState(root, sid, {
 		deliveredUpTo: state.deliveredUpTo,
-		readIds: trimReadIds([...state.readIds, id], state.deliveredUpTo, indexById),
+		readIds: trimIds([...state.readIds, id], state.deliveredUpTo, indexById),
 		answeredIds: state.answeredIds,
+		closedIds: state.closedIds,
+		cancelledIds: state.cancelledIds,
 	});
 }
 
@@ -354,12 +377,49 @@ export function markRead(root: string, sid: string, id: string): void {
 export function markAnswered(root: string, sid: string, ids: string[]): void {
 	const state = readState(root, sid);
 	const answered = new Set(state.answeredIds);
-	for (const id of ids) answered.add(id);
-	// Cap like readIds — a chatty session would otherwise grow state.json
-	// unboundedly. Ids are appended chronologically; the oldest drop first and
-	// those threads are long closed (no reminder can be affected).
-	const list = [...answered];
-	writeState(root, sid, { ...state, answeredIds: list.length > MAX_READ_IDS ? list.slice(list.length - MAX_READ_IDS) : list });
+	const closed = new Set(state.closedIds);
+	for (const id of ids) {
+		answered.add(id);
+		closed.delete(id);
+	}
+	writeState(root, sid, { ...state, answeredIds: capIds([...answered]), closedIds: [...closed] });
+	audit(root, "answer", { sid, ids });
+}
+
+/** Record that mail was consumed without a reply. Idempotent. */
+export function markClosed(root: string, sid: string, ids: string[]): void {
+	const state = readState(root, sid);
+	const closed = new Set(state.closedIds);
+	const answered = new Set(state.answeredIds);
+	for (const id of ids) {
+		closed.add(id);
+		answered.delete(id);
+	}
+	writeState(root, sid, { ...state, closedIds: capIds([...closed]), answeredIds: [...answered] });
+	audit(root, "close", { sid, ids });
+}
+
+/** Retract a sender's unread copies. The caller checks delivery first. */
+export function markCancelled(root: string, sid: string, ids: string[]): void {
+	const { frames, indexById } = readMailbox(root, sid);
+	const state = readState(root, sid);
+	const cancelled = new Set(state.cancelledIds);
+	const readIds = new Set(state.readIds);
+	for (const id of ids) cancelled.add(id);
+	let cursor = state.deliveredUpTo;
+	while (cursor < frames.length && (readIds.has(frames[cursor].id) || cancelled.has(frames[cursor].id))) cursor++;
+	writeState(root, sid, {
+		deliveredUpTo: cursor,
+		readIds: trimIds([...readIds], cursor, indexById),
+		answeredIds: state.answeredIds,
+		closedIds: state.closedIds,
+		cancelledIds: capIds([...cancelled]),
+	});
+	audit(root, "cancel", { sid, ids });
+}
+
+function capIds(ids: string[]): string[] {
+	return ids.length > MAX_READ_IDS ? ids.slice(ids.length - MAX_READ_IDS) : ids;
 }
 
 /**
@@ -374,20 +434,80 @@ export function pendingFor(root: string, sid: string, me: string): MailFrame[] {
 	const state = readState(root, sid);
 	const readIds = new Set(state.readIds);
 	const answered = new Set(state.answeredIds);
+	const closed = new Set(state.closedIds);
+	const cancelled = new Set(state.cancelledIds);
 	return frames.filter(
 		frame =>
 			frame.from !== me &&
 			(frame.to.includes(me) || frame.to.includes("all")) &&
 			readIds.has(frame.id) &&
 			!answered.has(frame.id) &&
+			!closed.has(frame.id) &&
+			!cancelled.has(frame.id) &&
 			!frame.ack &&
 			!isFyi(frame),
 	);
 }
 
+/**
+ * Actionable mail in one inbox: unread plus delivered-but-unanswered.
+ * Used by the send-side cap. Closed, answered, cancelled, FYI, and legacy
+ * acks do not count.
+ */
+export function pendingCount(root: string, sid: string): number {
+	const state = readState(root, sid);
+	const answered = new Set(state.answeredIds);
+	const closed = new Set(state.closedIds);
+	const cancelled = new Set(state.cancelledIds);
+	return readMailbox(root, sid).frames.filter(
+		frame =>
+			frame.from !== sid &&
+			(frame.to.includes(sid) || frame.to.includes("all")) &&
+			!answered.has(frame.id) &&
+			!closed.has(frame.id) &&
+			!cancelled.has(frame.id) &&
+			!frame.ack &&
+			!isFyi(frame),
+	).length;
+}
+
 /** FYI-subjected mail requests no reply (etiquette rule 1b). */
 export function isFyi(frame: MailFrame): boolean {
 	return /^fyi\b/i.test(frame.subject ?? "");
+}
+
+/**
+ * Find an existing copy of the same content before appending a new frame.
+ * This is the send-boundary idempotency guard: a tool retry must not create a
+ * second unread frame. A cancelled earlier copy does not block a deliberate
+ * resend.
+ */
+export function findDuplicateContent(
+	root: string,
+	sid: string,
+	from: string,
+	subject: string | undefined,
+	inReplyTo: string | undefined,
+	body: string,
+	windowMs: number,
+): MailFrame | undefined {
+	if (windowMs <= 0) return undefined;
+	const now = Date.now();
+	const cancelled = new Set(readState(root, sid).cancelledIds);
+	for (const prior of readMailbox(root, sid).frames) {
+		if (prior.from !== from || cancelled.has(prior.id)) continue;
+		if ((prior.subject ?? "") !== (subject ?? "")) continue;
+		if ((prior.inReplyTo ?? "") !== (inReplyTo ?? "")) continue;
+		if (prior.body.slice(0, 200) !== body.slice(0, 200)) continue;
+		const priorTs = Date.parse(prior.ts);
+		if (!Number.isFinite(priorTs) || Math.abs(now - priorTs) > windowMs) continue;
+		try {
+			if (resolveBody(root, prior) === body) return prior;
+		} catch {
+			// A broken spool must not make every send look like a duplicate.
+		}
+	}
+	return undefined;
 }
 
 /**
@@ -401,9 +521,11 @@ export function isFyi(frame: MailFrame): boolean {
 export function duplicateOf(root: string, sid: string, frame: MailFrame, windowMs: number): MailFrame | undefined {
 	const key = dupKey(frame);
 	const ts = Date.parse(frame.ts);
-	const readIds = new Set(readState(root, sid).readIds);
+	const state = readState(root, sid);
+	const readIds = new Set(state.readIds);
+	const cancelled = new Set(state.cancelledIds);
 	for (const prior of readMailbox(root, sid).frames) {
-		if (prior.id === frame.id || prior.from !== frame.from) continue;
+		if (prior.id === frame.id || prior.from !== frame.from || cancelled.has(prior.id)) continue;
 		// The original must be one the recipient actually RECEIVED (delivered):
 		// when the harness retries while the recipient is offline, both copies
 		// land unread in the same delivery tick — treating either as the
@@ -461,7 +583,7 @@ export function threadActivity(frames: readonly MailFrame[]): Map<string, number
 	return latest;
 }
 
-function trimReadIds(readIds: string[], cursor: number, indexById: Map<string, number>): string[] {
+function trimIds(readIds: string[], cursor: number, indexById: Map<string, number>): string[] {
 	if (readIds.length <= MAX_READ_IDS) return readIds;
 	// Drop the oldest read ids that are already behind the delivery cursor —
 	// they can never resurface as unread.

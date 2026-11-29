@@ -21,6 +21,7 @@ export function msgArgumentCompletions(prefix: string): CompletionItem[] | null 
 		{ value: "list", description: "list registered agent sessions" },
 		{ value: "alias ", description: "set an alias for this session (--force takes it over + moves the mailbox)" },
 		{ value: "clear", description: "drop this session's alias" },
+		{ value: "cancel ", description: "retract your unread mail by id" },
 	];
 	return options
 		.filter(o => o.value.trim().startsWith(arg))

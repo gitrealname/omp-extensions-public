@@ -6,14 +6,19 @@
  * result meant to surface verbatim to the calling LLM (or CLI stdout) and
  * throws on user-visible errors. No harness imports here.
  */
+import { audit } from "./audit";
 import { MAX_HOPS, nextHops } from "./deliver";
 import { loadInstructions } from "./instructions";
+import { getMailLimits } from "./limits";
 import {
 	allForMe,
 	deliverMail,
+	findDuplicateContent,
 	INLINE_MAX,
 	markAnswered,
+	markCancelled,
 	markRead,
+	pendingCount,
 	pendingFor,
 	readMailbox,
 	readState,
@@ -23,6 +28,7 @@ import {
 	windowFrames,
 	type MailFrame,
 } from "./mailbox";
+import { redactSecrets } from "./redact";
 import { addAlias, clearAlias, expandTo, forceAlias, listSessions, REGISTRY_STALE_AFTER_MS, resolveAddress, setInstructed } from "./registry";
 import { mergeMailbox } from "./mailbox";
 import { Snowflake } from "./id";
@@ -72,15 +78,44 @@ export function myself(root: string, sid: string): { aliases: string[]; instruct
 }
 
 function findFrame(root: string, sid: string, id: string): MailFrame | undefined {
+	if (readState(root, sid).cancelledIds.includes(id)) return undefined;
 	return readMailbox(root, sid).frames.find(f => f.id === id);
+}
+
+interface PreparedMail {
+	body: string;
+	subject?: string;
+	redactions: number;
+	bytes: number;
+}
+
+/** Redact credentials before size checks, dedupe, or spooling. */
+function prepareMail(body: string, subject: string | undefined): PreparedMail {
+	const limits = getMailLimits();
+	let redactions = 0;
+	if (limits.redact) {
+		const bodyResult = redactSecrets(body);
+		body = bodyResult.text;
+		redactions += bodyResult.count;
+		if (subject !== undefined) {
+			const subjectResult = redactSecrets(subject);
+			subject = subjectResult.text;
+			redactions += subjectResult.count;
+		}
+	}
+	return { body, subject, redactions, bytes: Buffer.byteLength(body, "utf8") };
+}
+
+function bodyTooLarge(prepared: PreparedMail): boolean {
+	const max = getMailLimits().maxBodyBytes;
+	return max > 0 && prepared.bytes > max;
 }
 
 function buildFrame(
 	root: string,
 	me: Me,
 	to: string[],
-	body: string,
-	subject: string | undefined,
+	prepared: PreparedMail,
 	inReplyTo: string | undefined,
 	// v6 dropped acks — a stray `ack` key from an older agent's muscle memory
 	// is dropped silently here; senders surface the notice themselves (the
@@ -98,7 +133,7 @@ function buildFrame(
 	const hops = nextHops(parent);
 	if (hops > MAX_HOPS) throw new Error(`thread depth ${hops} exceeds the ${MAX_HOPS}-hop reply cap — answer via a new thread (msg_send with a fresh subject); silence closes the old one`);
 	const id = Snowflake.next();
-	const spooled = spoolBody(root, id, body);
+	const spooled = spoolBody(root, id, prepared.body);
 	const frame: MailFrame = {
 		id,
 		ts: new Date().toISOString(),
@@ -107,7 +142,7 @@ function buildFrame(
 		to,
 		body: spooled.body,
 		...(spooled.bodyFile ? { bodyFile: spooled.bodyFile } : {}),
-		...(subject ? { subject } : {}),
+		...(prepared.subject ? { subject: prepared.subject } : {}),
 		...(inReplyTo ? { inReplyTo } : {}),
 		hops,
 	};
@@ -121,20 +156,54 @@ export function sendMail(
 	me: Me,
 	params: { to: string; body: string; subject?: string; inReplyTo?: string },
 ): ToolResult {
+	const limits = getMailLimits();
+	const prepared = prepareMail(params.body, params.subject);
+	if (bodyTooLarge(prepared)) {
+		audit(root, "refuse", { op: "send", from: me.sid, reason: "body_too_large", bytes: prepared.bytes });
+		return {
+			text: `not sent: body is ${prepared.bytes} bytes — limit is ${limits.maxBodyBytes} bytes`,
+			details: { refused: "body_too_large", bytes: prepared.bytes },
+		};
+	}
 	const { to, skipped } = expandTo(root, params.to, me.sid);
 	const delivered: string[] = [];
+	const duplicates: string[] = [];
+	const full: string[] = [];
+	const eligible: string[] = [];
+	for (const rcpt of to) {
+		if (findDuplicateContent(root, rcpt, me.sid, prepared.subject, params.inReplyTo, prepared.body, limits.dedupeMs)) {
+			duplicates.push(rcpt);
+			continue;
+		}
+		if (limits.maxPending > 0 && pendingCount(root, rcpt) >= limits.maxPending) {
+			full.push(rcpt);
+			continue;
+		}
+		eligible.push(rcpt);
+	}
 	const notices: string[] = [];
-	if (to.length > 0) {
-		const { frame, notices: frameNotices } = buildFrame(root, me, to, params.body, params.subject, params.inReplyTo, params);
-		for (const rcpt of to) deliverMail(root, rcpt, frame);
-		delivered.push(...to);
+	if (eligible.length > 0) {
+		const { frame, notices: frameNotices } = buildFrame(root, me, eligible, prepared, params.inReplyTo, params);
+		for (const rcpt of eligible) deliverMail(root, rcpt, frame);
+		delivered.push(...eligible);
 		notices.push(...frameNotices);
+		audit(root, "send", {
+			id: frame.id,
+			from: me.sid,
+			to: eligible,
+			bytes: prepared.bytes,
+			redactions: prepared.redactions,
+		});
 		// A fresh send referencing an id counts as answering that message.
 		if (params.inReplyTo) markAnswered(root, me.sid, [params.inReplyTo]);
 	}
+	for (const rcpt of duplicates) audit(root, "suppress", { op: "send", from: me.sid, to: rcpt, reason: "duplicate" });
+	for (const rcpt of full) audit(root, "refuse", { op: "send", from: me.sid, to: rcpt, reason: "inbox_full", pending: limits.maxPending });
 	const parts = [
 		delivered.length > 0 ? `sent to: ${describeList(root, delivered, me.sid)}` : "not delivered",
 		...skipped.map(s => `skipped ${s.key}: ${s.reason}`),
+		...duplicates.map(s => `suppressed duplicate to ${describe(root, s, me.sid)} — same content sent moments ago`),
+		...full.map(s => `skipped ${describe(root, s, me.sid)}: inbox full (${limits.maxPending} pending)`),
 		...notices,
 	];
 	if (delivered.length > 0) {
@@ -148,7 +217,7 @@ export function sendMail(
 			.map(x => `${x.sid} registered but offline 5m+ — mail will wait for it to come back`);
 		parts.push(...offline);
 	}
-	return { text: parts.join("; "), details: { delivered, skipped } };
+	return { text: parts.join("; "), details: { delivered, skipped, duplicates, full } };
 }
 
 export function replyMail(
@@ -188,24 +257,98 @@ export function replyMail(
 		}
 		return target;
 	});
-	const { frame, notices: frameNotices } = buildFrame(root, me, resolvedTo, params.body, original.subject, params.id, params);
-	for (const rcpt of resolvedTo) deliverMail(root, rcpt, frame);
+	const limits = getMailLimits();
+	const prepared = prepareMail(params.body, original.subject);
+	if (bodyTooLarge(prepared)) {
+		audit(root, "refuse", { op: "reply", from: me.sid, re: params.id, reason: "body_too_large", bytes: prepared.bytes });
+		return {
+			text: `not sent: body is ${prepared.bytes} bytes — limit is ${limits.maxBodyBytes} bytes`,
+			details: { refused: "body_too_large", bytes: prepared.bytes },
+		};
+	}
+	const duplicates: string[] = [];
+	const eligible: string[] = [];
+	for (const rcpt of resolvedTo) {
+		if (findDuplicateContent(root, rcpt, me.sid, prepared.subject, params.id, prepared.body, limits.dedupeMs)) {
+			duplicates.push(rcpt);
+		} else {
+			eligible.push(rcpt);
+		}
+	}
+	const full = eligible.filter(rcpt => limits.maxPending > 0 && pendingCount(root, rcpt) >= limits.maxPending);
+	if (full.length > 0) {
+		for (const rcpt of full) audit(root, "refuse", { op: "reply", from: me.sid, to: rcpt, reason: "inbox_full" });
+		return {
+			text: `not sent: ${describeList(root, full, me.sid)} inbox full (${limits.maxPending} pending)`,
+			details: { full },
+		};
+	}
+	if (eligible.length === 0) {
+		for (const rcpt of duplicates) audit(root, "suppress", { op: "reply", from: me.sid, to: rcpt, reason: "duplicate" });
+		markAnswered(root, me.sid, [params.id]);
+		return {
+			text: `suppressed duplicate reply to ${describeList(root, duplicates, me.sid)} — same content sent moments ago`,
+			details: { to: [], duplicates },
+		};
+	}
+	const { frame, notices: frameNotices } = buildFrame(root, me, eligible, prepared, params.id, params);
+	for (const rcpt of eligible) deliverMail(root, rcpt, frame);
+	audit(root, "reply", {
+		id: frame.id,
+		from: me.sid,
+		to: eligible,
+		re: params.id,
+		bytes: prepared.bytes,
+		redactions: prepared.redactions,
+	});
+	for (const rcpt of duplicates) audit(root, "suppress", { op: "reply", from: me.sid, to: rcpt, reason: "duplicate" });
 	markAnswered(root, me.sid, [params.id]);
 	const snapshot = listSessions(root);
-	const liveness = resolvedTo
+	const liveness = eligible
 		.map(t => ({ sid: t, row: snapshot.find(r => r.sid === t) }))
 		.filter(x => x.row && !x.row.live)
 		.map(x => `${x.sid} registered but offline 5m+ — mail will wait for it to come back`);
 	const parts = [
-		`replied to ${describeList(root, resolvedTo, me.sid)}${params.all ? ` (all: ${describeList(root, resolvedTo, me.sid)})` : ""}`,
+		`replied to ${describeList(root, eligible, me.sid)}${params.all ? ` (all: ${describeList(root, eligible, me.sid)})` : ""}`,
+		...duplicates.map(s => `suppressed duplicate to ${describe(root, s, me.sid)}`),
 		...rerouted.map(r => `rerouted: ${r}`),
 		...liveness,
 		...frameNotices,
 	];
 	return {
 		text: parts.join("; "),
-		details: { to: resolvedTo, ...(rerouted.length > 0 ? { rerouted } : {}) },
+		details: { to: eligible, duplicates, ...(rerouted.length > 0 ? { rerouted } : {}) },
 	};
+}
+
+/** Retract a message the caller sent, before any recipient consumed it. */
+export function cancelSentMail(root: string, fromSid: string, id: string): ToolResult {
+	const cancelled: string[] = [];
+	const delivered: string[] = [];
+	for (const row of listSessions(root)) {
+		if (row.sid === fromSid) continue;
+		const { frames, indexById } = readMailbox(root, row.sid);
+		const frame = frames.find(f => f.id === id && f.from === fromSid);
+		if (!frame) continue;
+		const state = readState(root, row.sid);
+		if (state.cancelledIds.includes(id)) continue;
+		const index = indexById.get(id);
+		if (state.readIds.includes(id) || (index !== undefined && index < state.deliveredUpTo)) {
+			delivered.push(row.sid);
+			continue;
+		}
+		markCancelled(root, row.sid, [id]);
+		cancelled.push(row.sid);
+	}
+	if (cancelled.length === 0 && delivered.length === 0) {
+		return { text: `message ${id} not found in any recipient mailbox`, details: { cancelled, delivered } };
+	}
+	const parts = [
+		cancelled.length > 0 ? `cancelled ${id} before delivery to ${describeList(root, cancelled, fromSid)}` : `nothing to cancel for ${id}`,
+		...delivered.map(s => `already delivered to ${describe(root, s, fromSid)} — cannot retract`),
+	];
+	audit(root, "cancel_request", { id, from: fromSid, cancelled, delivered });
+	return { text: parts.join("; "), details: { cancelled, delivered } };
 }
 
 export function listInbox(

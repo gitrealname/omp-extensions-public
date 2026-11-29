@@ -60,9 +60,15 @@ none has standing rules text beyond the one-line reference above.
 |---|---|---|
 | Ack-of-ack | `buildFrame` refuses any send/reply whose `inReplyTo` targets an ack frame — checked FIRST, at any depth | refusal error |
 | Ack bypasses hop cap | acks skip `MAX_HOPS` refusal (terminal by construction — can't extend a chain); thread closure always reachable | silent; refusal error only for non-acks |
-| Duplicate sends | `duplicateOf`: same (from, thread, subject, body-prefix) within `MSG_DEDUPE_MS` (120 s) → marked delivered+answered, never injected | silent |
-| Stale threads | thread's latest activity (incl. delivered frames) older than `MSG_STALE_ACT_MS` (3 h) → delivered with `triggerTurn:false` + `STALE` anchor suffix; marked answered | envelope teaches at read time |
-| Stale flood | >10 stale frames per tick → newest 10 inert + one digest line; rest answered | digest line |
+| Duplicate sends | `findDuplicateContent` at the send boundary: same (from, thread, subject, full body) within `MSG_DEDUPE_MS` (120 s) → not appended; `duplicateOf` remains the delivery-time backstop | one-line `suppressed duplicate` result |
+| Bounded inbox | `pendingCount` (unread + delivered-unanswered, excluding closed/answered/cancelled/FYI/ack) ≥ `MSG_MAX_PENDING` (256) → refuse the send for that recipient | `inbox full (256 pending)` |
+| Bounded body | body bytes after redaction > `MSG_MAX_BODY_BYTES` (256 KiB) → refuse before spooling | `body is N bytes — limit is M` |
+| Send-side redaction | built-in bearer/API-key/private-key/password patterns replaced with `[REDACTED]` before storage; `MSG_REDACT=off` disables | silent; count in audit |
+| Internal lifecycle | `delivered` (readIds), `answered`, `closed` (cold/stale/duplicate/reminder), `cancelled` (sender retracted); no new tool or field | only through existing views |
+| Audit | metadata-only `audit.jsonl` for send/reply/deliver/answer/close/cancel/suppress/refuse | operator file |
+| Sender retraction | `/msg cancel <id>` marks unread recipient copies cancelled; delivered copies are refused | user command |
+| Stale threads | thread's latest activity (incl. delivered frames) older than `MSG_STALE_ACT_MS` (3 h) → delivered with `triggerTurn:false` + `STALE` anchor suffix; closed | envelope teaches at read time |
+| Stale flood | >10 stale frames per tick → newest 10 inert + one digest line; rest closed | digest line |
 | FYI reminders | `pendingFor` excludes FYI-subjected frames | silent |
 | Acks in reminders | `pendingFor` excludes ack frames | silent |
 | Loop protection | seen-id dedupe (never re-deliver) + 6-hop reply cap (acks exempt) | refusal error / `reply:` field |

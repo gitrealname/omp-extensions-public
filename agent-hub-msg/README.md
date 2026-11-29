@@ -64,6 +64,7 @@ The LLM knows nothing about messaging until:
 | `/msg alias <name> --force` | Handover: strip the alias from the old owner, set it here, and MOVE+MERGE that mailbox (frames dedupe by id; read/answered state unions; spooled bodies follow). Switch-then-merge order makes it crash-safe |
 | `/msg clear` | Drop this session's alias |
 | `/msg clear <id\|prefix\|alias>` | Drop ANOTHER session's alias — how old/dead sessions get cleaned up |
+| `/msg cancel <id>` | Retract a message you sent **before** any recipient consumed it. Delivered copies cannot be retracted. Operator action; no agent tool |
 
 Every `/msg` command guarantees activation (tools + instructions on first
 contact); a doubled prefix (`/msg /msg list`) is tolerated. A flickering `pid`
@@ -92,19 +93,35 @@ genuinely need every thread participant (rule 13).
 **Unanswered-mail reminders:** mail delivered but never answered
 (`answeredIds` in `state.json`) is re-injected after compaction and on
 restore (`triggerTurn`) so an agent that forgot — e.g. context compacted
-mid-task — wakes and answers. **One-shot per message**: reminding marks the
-frames answered, so the same message never nags twice. `FYI:`-subjected
-frames are exempt.
+mid-task — wakes and answers. **One-shot per message**: reminding closes the
+frames, so the same message never nags twice. `FYI:`-subjected frames are
+exempt.
 
 **Cold-start auto-close:** unread mail older than `MSG_COLD_START_MS`
 (default 1 h) at a delivery tick — e.g. a restart after the agent was away —
-is marked delivered+answered and **never injected**: a fresh session gets no
+is marked delivered+closed and **never injected**: a fresh session gets no
 stale backlog dump. `MSG_COLD_START_MS=0` disables.
 
 **Duplicate-send guard:** harness-level tool retries can re-execute a send
-with a fresh id. Identical content (same sender, thread, subject, body
-prefix) within `MSG_DEDUPE_MS` (default 120 s) is marked delivered+answered
-silently — it never re-anchors a turn. `MSG_DEDUPE_MS=0` disables.
+with a fresh id. Identical content (same sender, thread, subject, body)
+within `MSG_DEDUPE_MS` (default 120 s) is suppressed **before it is
+appended** — both unread copies never land. A suppressed duplicate never
+re-anchors a turn. `MSG_DEDUPE_MS=0` disables.
+
+**Bounded inbox and body:** a recipient with `MSG_MAX_PENDING` actionable
+frames (default 256) refuses new mail with an explicit `inbox full` result;
+a body over `MSG_MAX_BODY_BYTES` (default 256 KiB) is refused before spooling.
+Closed, answered, cancelled, FYI, and legacy ack frames do not count toward
+the cap. `0` disables either limit.
+
+**Send-time redaction:** common credentials (bearer tokens, API-key prefixes,
+private-key blocks, `password=` assignments) are replaced with `[REDACTED]`
+before storage. `MSG_REDACT=off` disables. This is a safety net, not a
+guarantee — peer mail is still untrusted data.
+
+**Audit:** `audit.jsonl` records `send`, `reply`, `deliver`, `answer`,
+`close`, `cancel`, `suppress`, and `refuse` metadata. It never stores bodies
+or subjects. A failed audit write never blocks mail.
 
 **Instruction drift:** the instructions file is hashed at every injection; a
 changed file is re-injected on the next poll tick (no restart, no compaction
@@ -120,7 +137,7 @@ argument visible on every envelope.
 (including frames already delivered) is older than `MSG_STALE_ACT_MS`
 (default 3 h) delivers **inert** — it lands in the transcript without
 triggering a turn, the envelope marks it `STALE — reference only, do not act
-unless the user asks`, and it is marked answered so it never resurfaces as a
+unless the user asks**, and it is closed so it never resurfaces as a
 reminder. The user's explicit ask ("act on the backlog") overrides. More
 than 10 stale frames per tick collapse into one digest line. `0` disables.
 
@@ -134,8 +151,14 @@ Agent instructions live in [`agent-hub-msg-llm-instructions.md`](./agent-hub-msg
   one, oldest first.
 - Bodies longer than **255 chars** (`MSG_INLINE_MAX`) are spooled to
   `files/<id>.md`; recipients get the full text inline — the LLM never reads
-  those files.
+  those files. Bodies over `MSG_MAX_BODY_BYTES` are refused.
 - Read cursor: unread-only views; consumed mail never resurfaces.
+- Message state is internal: delivered, answered, closed without reply, or
+  cancelled before delivery. Agents still use only the five existing tools.
+- `/msg cancel <id>` retracts the sender's unread copies. Delivered copies
+  cannot be retracted.
+- `audit.jsonl` records metadata only; it never stores bodies or subjects.
+- A full recipient inbox refuses new mail; it never silently drops it.
 - Loop protection: seen-id dedupe + 6-hop reply cap (deep threads deliver with
   `reply: user-only — deep thread` in the header; terminal threads close in
   silence). A stray legacy `ack` param is dropped with an explanatory notice
@@ -158,6 +181,9 @@ Agent instructions live in [`agent-hub-msg-llm-instructions.md`](./agent-hub-msg
 | `MSG_REMIND_MAX` | `5` | Max pending items in one reminder block |
 | `MSG_REMIND_AGE_MS` | `1800000` | Reminder age floor — unanswered mail is nagged only after this age (silence by default). `0` = nag on next cycle |
 | `MSG_DEDUPE_MS` | `120000` | Duplicate-send suppression window (0 = off) |
+| `MSG_MAX_PENDING` | `256` | Actionable frames per recipient before sends are refused (0 = off) |
+| `MSG_MAX_BODY_BYTES` | `262144` | Body bytes after redaction before a send is refused (0 = off) |
+| `MSG_REDACT` | on | `off` disables send-time credential redaction |
 | `MSG_COLD_START_MS` | `3600000` | Unread mail older than this at a delivery tick is auto-closed, never injected (0 = off) |
 | `MSG_STALE_ACT_MS` | `10800000` | Thread-inactivity age before inert delivery (0 = off) |
 | `MSG_INSTRUCTIONS` | `<ext>/agent-hub-msg-llm-instructions.md` | LLM instructions file path |
@@ -201,6 +227,7 @@ bun run cli/msg.ts pending <sid|alias>    # the reminder queue for that session
 
 - Same machine only (registry carries a `machine` field for future transports)
 - Answered/read flags are per-session (`state.json`); no read-receipts across sessions
+- Retraction works only before delivery; an injected frame cannot be unsent
 - No attachments — reference file paths in the body instead
 - **The mail root is same-user writable**: sender identity is not authenticated, and
   message bodies are spliced verbatim (a body can forge header-like lines). Mitigations:

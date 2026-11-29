@@ -197,7 +197,7 @@ export default function agentHubMsgExtension(pi: ExtensionAPI): void {
 	// ── /msg commands ────────────────────────────────────────────────────────
 
 	pi.registerCommand("msg", {
-		description: "Inter-agent mail: /msg | instruct | list | alias <name> [--force] | clear",
+		description: "Inter-agent mail: /msg | instruct | list | alias <name> [--force] | clear | cancel <id>",
 		getArgumentCompletions: msgArgumentCompletions,
 		handler: async (args, ctx) => {
 			rememberSessionId(ctx);
@@ -246,8 +246,18 @@ export default function agentHubMsgExtension(pi: ExtensionAPI): void {
 					ctx.ui.notify(res.text, "info");
 					break;
 				}
+				case "cancel": {
+					const id = rest.join(" ").trim();
+					if (!id) {
+						ctx.ui.notify("usage: /msg cancel <message-id> — retract your unread mail", "warning");
+						return;
+					}
+					const res = api.cancelSentMail(MSG_ROOT, me().sid, id);
+					ctx.ui.notify(res.text, res.details?.delivered ? "warning" : "info");
+					break;
+				}
 				default:
-					ctx.ui.notify(`unknown subcommand "${sub}" — /msg | instruct | list | alias <name> [--force] | clear`, "warning");
+					ctx.ui.notify(`unknown subcommand "${sub}" — /msg | instruct | list | alias <name> [--force] | clear | cancel <id>`, "warning");
 			}
 		},
 	});

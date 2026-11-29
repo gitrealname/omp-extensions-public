@@ -5,7 +5,7 @@ describe("/msg argument completions", () => {
 	it("empty prefix → all subcommands as bare values", () => {
 		const items = msgArgumentCompletions("");
 		expect(items).not.toBeNull();
-		expect(items!.map(i => i.value).sort()).toEqual(["alias ", "clear", "instruct", "list"]);
+		expect(items!.map(i => i.value).sort()).toEqual(["alias ", "cancel ", "clear", "instruct", "list"]);
 		// Contract: the TUI replaces the argument text with `value` — values
 		// must never include the command line itself (regression: "/msg list"
 		// as value produced "/msg /msg list" on acceptance).
@@ -19,6 +19,7 @@ describe("/msg argument completions", () => {
 		expect(msgArgumentCompletions("l")!.map(i => i.value)).toEqual(["list"]);
 		expect(msgArgumentCompletions("in")!.map(i => i.value)).toEqual(["instruct"]);
 		expect(msgArgumentCompletions("a")!.map(i => i.value)).toEqual(["alias "]);
+		expect(msgArgumentCompletions("c")!.map(i => i.value).sort()).toEqual(["cancel ", "clear"]);
 	});
 
 	it("typing a subcommand fully still offers it (keeps trailing space for alias)", () => {

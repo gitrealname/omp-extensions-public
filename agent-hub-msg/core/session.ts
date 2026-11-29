@@ -10,10 +10,12 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { audit } from "./audit";
 import { batchBySender, formatBundle, type Bundle } from "./deliver";
 import { formatRoster, instructionsText, markInstructed, myself, pendingReminder, REMIND_AGE_MS_DEFAULT, setUserAlias } from "./api";
+import { setMailLimits } from "./limits";
 import { listSessions, registerSession, resolveAddress, setInstructed, heartbeat as registryHeartbeat } from "./registry";
-import { duplicateOf, markAnswered, markDelivered, pendingFor, readMailbox, resolveBody, setInlineMax, threadActivity, unreadFor } from "./mailbox";
+import { duplicateOf, markClosed, markDelivered, pendingFor, readMailbox, resolveBody, setInlineMax, threadActivity, unreadFor } from "./mailbox";
 
 /** Phrases in user input that activate the mail tools ("email" does not match).
  *  The keyword alone is not enough — the following token must RESOLVE to a
@@ -92,6 +94,12 @@ export class HubSession {
 		this.fastFollowDelays = ff;
 		const inline = Number(env("MSG_INLINE_MAX"));
 		if (Number.isFinite(inline)) setInlineMax(inline);
+		setMailLimits({
+			maxPending: Math.floor(this.parseMs("MSG_MAX_PENDING", 256)),
+			maxBodyBytes: Math.floor(this.parseMs("MSG_MAX_BODY_BYTES", 262_144)),
+			dedupeMs: Math.floor(this.parseMs("MSG_DEDUPE_MS", 120_000)),
+			redact: env("MSG_REDACT")?.toLowerCase() !== "off",
+		});
 	}
 
 	// ── Identity & registration ──────────────────────────────────────────────
@@ -251,7 +259,7 @@ export class HubSession {
 				f => Date.now() - Date.parse(f.ts) >= coldMs,
 			);
 			if (stale.length > 0) {
-				markAnswered(this.config.root, this.sid, stale.map(f => f.id));
+				markClosed(this.config.root, this.sid, stale.map(f => f.id));
 				this.config.log?.(`reminder aging: silently closed ${stale.length} stale threads (>= ${coldMs} ms old)`);
 			}
 		}
@@ -261,7 +269,7 @@ export class HubSession {
 		// frames are marked answered the moment the nudge goes out — the
 		// agent answers them in THIS turn or lets them close in silence.
 		if (reminder.details && Array.isArray(reminder.details.ids)) {
-			markAnswered(this.config.root, this.sid, reminder.details.ids as string[]);
+			markClosed(this.config.root, this.sid, reminder.details.ids as string[]);
 		}
 		// The agent needs the tools to answer — activate silently.
 		if (!this.activated) await this.activate(false).catch(() => {});
@@ -293,7 +301,7 @@ export class HubSession {
 			const cold = fresh.filter(f => now - Date.parse(f.ts) >= coldMs);
 			if (cold.length > 0) {
 				markDelivered(this.config.root, sid, cold.map(f => f.id));
-				markAnswered(this.config.root, sid, cold.map(f => f.id));
+				markClosed(this.config.root, sid, cold.map(f => f.id));
 				this.config.log?.(`cold-start auto-closed ${cold.length} stale mail (>= ${coldMs} ms old)`);
 			}
 		}
@@ -301,10 +309,10 @@ export class HubSession {
 		for (const frame of fresh) {
 			if (coldMs > 0 && Date.now() - Date.parse(frame.ts) >= coldMs) continue; // closed above
 			if (windowMs > 0 && duplicateOf(this.config.root, sid, frame, windowMs)) {
-				// Answered, not just delivered — a suppressed duplicate must never
+				// Closed, not just delivered — a suppressed duplicate must never
 				// resurface as a pending reminder for mail the agent never saw.
 				markDelivered(this.config.root, sid, [frame.id]);
-				markAnswered(this.config.root, sid, [frame.id]);
+				markClosed(this.config.root, sid, [frame.id]);
 				this.config.log?.(`duplicate delivery skipped (${frame.id})`);
 				continue;
 			}
@@ -349,6 +357,7 @@ export class HubSession {
 					{ customType: "agent-hub-msg", display: true, triggerTurn: true, deliverAs: "aside" },
 				);
 				markDelivered(this.config.root, sid, bundle.frames.map(f => f.id));
+				audit(this.config.root, "deliver", { sid, from: bundle.from, ids: bundle.frames.map(f => f.id) });
 				this.config.log?.(`delivered bundle from ${bundle.from} (${bundle.frames.length})`);
 			}
 			if (stale.length > 0) {
@@ -366,10 +375,10 @@ export class HubSession {
 					display: true,
 					triggerTurn: false,
 				});
-				// Read-and-don't-act: consumed AND answered — stale mail must never
+				// Read-and-don't-act: consumed and closed — stale mail must never
 				// resurface as a pending reminder demanding work on an old thread.
 				markDelivered(this.config.root, sid, stale.map(f => f.id));
-				markAnswered(this.config.root, sid, stale.map(f => f.id));
+				markClosed(this.config.root, sid, stale.map(f => f.id));
 				this.config.log?.(`delivered ${shown.length} stale frames inert (${suppressed.length} suppressed)`);
 			}
 		} catch (err) {

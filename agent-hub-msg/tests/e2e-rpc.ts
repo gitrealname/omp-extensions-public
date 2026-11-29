@@ -349,7 +349,7 @@ async function main(): Promise<void> {
 		// B's reply to it (by id) must resolve back to A.
 		console.log("A: prompt → send a long (300+ char) message to beta-agent");
 		await a.prompt(
-			"Use email. Use msg_send to send the agent aliased 'beta-agent' a message whose body is a single paragraph of at least 350 characters describing what inter-agent mail is good for (write it yourself, no lists). Report only 'done'.",
+			"Use email. Use msg_send to send the agent aliased 'beta-agent' a message whose body is a single paragraph of at least 350 characters describing what inter-agent mail is good for (write it yourself, no lists), and end with a direct question asking beta-agent to reply with one sentence confirming it received the full text. Report only 'done'.",
 		);
 		await waitFor(() => readMbox(sidB).some(f => f.from === sidA && f.bodyFile), "spooled A→B delivery");
 		const spooled = readMbox(sidB).find(f => f.from === sidA && f.bodyFile);
@@ -392,7 +392,10 @@ async function main(): Promise<void> {
 		// transcript gains no duplicate roster block.
 		console.log("A: RPC prompt → /msg /msg list (doubled prefix)");
 		await a.command("/msg /msg list");
-		const rosterCount = sessionText("alpha").split("registered agent sessions:").length - 1;
+		// Count injected roster blocks, not msg_who tool results: whoami() also
+		// prints the same header, so a raw string count sees two even when the
+		// list noise guard suppressed the second block.
+		const rosterCount = sessionText("alpha").split('"customType":"agent-hub-msg-list"').length - 1;
 		if (rosterCount !== 1) {
 			throw new Error(`doubled-prefix /msg list left ${rosterCount} roster blocks — parse failed (<1) or noise guard broken (>1)`);
 		}
