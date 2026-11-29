@@ -14,18 +14,26 @@ export interface PendingConfig {
 	retryIntervalMs: number;
 }
 
+export interface StartupCheckpointConfig {
+	enabled: boolean;
+	includeAnonymous: boolean;
+	maxChars: number;
+}
+
 export interface Config {
 	enabled: boolean;
 	command: string;
 	dataDir: string | null;
 	workspace: string | null;
-	project: string | null;
+	anonymousProject: string;
+	requireAlias: boolean;
 	timezone: string;
 	alias: AliasConfig;
 	includeSubagents: boolean;
 	maxBodyBytes: number;
 	timeoutMs: number;
 	pending: PendingConfig;
+	startupCheckpoint: StartupCheckpointConfig;
 	redactPatterns: string[];
 }
 
@@ -34,13 +42,15 @@ export const DEFAULT_CONFIG: Config = {
 	command: "ai-memory",
 	dataDir: null,
 	workspace: null,
-	project: null,
+	anonymousProject: "_anonymous",
+	requireAlias: false,
 	timezone: "America/New_York",
 	alias: { static: null, env: "MSG_ALIAS", hubRegistry: true },
 	includeSubagents: false,
 	maxBodyBytes: 262144,
 	timeoutMs: 30000,
 	pending: { enabled: true, maxEntries: 50, retryIntervalMs: 30000 },
+	startupCheckpoint: { enabled: true, includeAnonymous: false, maxChars: 1200 },
 	redactPatterns: [],
 };
 
@@ -66,16 +76,23 @@ function asPositiveInt(value: unknown, fallback: number): number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
+function asProject(value: unknown, fallback: string): string {
+	const project = asString(value, null);
+	return project && /^[A-Za-z0-9._-]{1,80}$/.test(project) ? project : fallback;
+}
+
 export function mergeConfig(raw: unknown, base: Config = DEFAULT_CONFIG): Config {
 	const root = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 	const aliasRaw = root.alias && typeof root.alias === "object" ? (root.alias as Record<string, unknown>) : {};
 	const pendingRaw = root.pending && typeof root.pending === "object" ? (root.pending as Record<string, unknown>) : {};
+	const checkpointRaw = root.startupCheckpoint && typeof root.startupCheckpoint === "object" ? (root.startupCheckpoint as Record<string, unknown>) : {};
 	return {
 		enabled: asBool(root.enabled, base.enabled),
 		command: asString(root.command, base.command) ?? base.command,
 		dataDir: asString(root.dataDir, base.dataDir),
 		workspace: asString(root.workspace, base.workspace),
-		project: asString(root.project, base.project),
+		anonymousProject: asProject(root.anonymousProject, base.anonymousProject),
+		requireAlias: asBool(root.requireAlias, base.requireAlias),
 		timezone: asString(root.timezone, base.timezone) ?? base.timezone,
 		alias: {
 			static: asString(aliasRaw.static, base.alias.static),
@@ -89,6 +106,11 @@ export function mergeConfig(raw: unknown, base: Config = DEFAULT_CONFIG): Config
 			enabled: asBool(pendingRaw.enabled, base.pending.enabled),
 			maxEntries: asPositiveInt(pendingRaw.maxEntries, base.pending.maxEntries),
 			retryIntervalMs: asPositiveInt(pendingRaw.retryIntervalMs, base.pending.retryIntervalMs),
+		},
+		startupCheckpoint: {
+			enabled: asBool(checkpointRaw.enabled, base.startupCheckpoint.enabled),
+			includeAnonymous: asBool(checkpointRaw.includeAnonymous, base.startupCheckpoint.includeAnonymous),
+			maxChars: asPositiveInt(checkpointRaw.maxChars, base.startupCheckpoint.maxChars),
 		},
 		redactPatterns: Array.isArray(root.redactPatterns)
 			? root.redactPatterns.filter((p): p is string => typeof p === "string" && p.length > 0)

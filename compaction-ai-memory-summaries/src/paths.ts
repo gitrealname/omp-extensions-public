@@ -92,13 +92,35 @@ export function entryShortId(id: string | null | undefined): string {
 	return (hex.slice(0, 8) || "00000000").padEnd(8, "0");
 }
 
-export function pagePath(alias: string | null, sessionId: string, timestamp: string, entryId: string): string {
-	const compartment = alias ?? ANONYMOUS;
-	return `compactions/${compartment}/${safeSessionId(sessionId)}/${timestamp}-${entryShortId(entryId)}.md`;
+/** Calendar date in the configured timezone: YYYY-MM-DD. */
+export function localDateUtc(stamp: string | null | undefined, timezone: string | null | undefined): string {
+	if (typeof stamp !== "string") return "0000-00-00";
+	const iso = compactIso(stamp);
+	if (!iso) return "0000-00-00";
+	const date = new Date(iso);
+	if (Number.isNaN(date.getTime())) return "0000-00-00";
+	let zone = normalizeTimezone(timezone);
+	try {
+		new Intl.DateTimeFormat("en-US", { timeZone: zone }).format();
+	} catch {
+		zone = "UTC";
+	}
+	const parts = new Intl.DateTimeFormat("en-US", {
+		timeZone: zone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).formatToParts(date);
+	const part = (type: string) => parts.find(p => p.type === type)?.value ?? "";
+	return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
-export function indexPath(alias: string | null): string {
-	return `compactions/${alias ?? ANONYMOUS}/INDEX.md`;
+export function pagePath(sessionId: string, timestamp: string, entryId: string, timezone: string): string {
+	return `timeline/${localDateUtc(timestamp, timezone)}/${safeSessionId(sessionId)}/${timestamp}-${entryShortId(entryId)}.md`;
+}
+
+export function indexPath(): string {
+	return "INDEX.md";
 }
 
 /** Extract the compact UTC stamp from a page path for chronological sorting. */

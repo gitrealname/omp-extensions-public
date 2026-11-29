@@ -97,12 +97,8 @@ export function pageArgs(record: PageRecord, cfg: Config): Record<string, unknow
 		abstract: record.abstract,
 		body: record.body,
 	};
-	if (cfg.project) {
-		args.workspace = cfg.workspace ?? "default";
-		args.project = cfg.project;
-	} else {
-		args.session_id = record.session_id;
-	}
+	args.workspace = cfg.workspace ?? "default";
+	args.project = record.alias ?? cfg.anonymousProject;
 	return args;
 }
 
@@ -139,20 +135,21 @@ export function buildRecord(
 		"|---|---|",
 		`| session | ${sessionId} |`,
 		`| alias | ${alias ?? "—"} |`,
+		`| cwd | ${cwd || "—"} |`,
 		`| compacted_at | ${compactText(entry.timestamp)} |`,
 		`| compacted_at_local | ${human ? `${human} (${cfg.timezone})` : "—"} |`,
 		`| entry_id | ${entryId} |`,
 		`| method | ${method} |`,
 		`| tokens_before / after | ${tokensBefore} / ${tokensAfter} |`,
 		`| git_head | ${gitHead(cwd)} |`,
-		`| schema_version | 1 |`,
+		`| schema_version | 2 |`,
 		`| content_sha256 | ${hash} |`,
 		"",
 		truncated,
 	].join("\n");
 
 	return {
-		path: pagePath(alias, sessionId, timestamp, entryId),
+		path: pagePath(sessionId, timestamp, entryId, cfg.timezone),
 		title: `Compaction ${stampLabel} — ${label}`,
 		kind: "compaction-summary",
 		tags: ["compaction", `session:${sessionId}`, ...(alias ? [`alias:${alias}`] : [])],

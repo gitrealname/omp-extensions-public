@@ -1,5 +1,5 @@
 import type { AiMemoryClient } from "./client";
-import { ANONYMOUS, humanUtc, indexPath } from "./paths";
+import { ANONYMOUS, humanUtc, indexPath, localDateUtc } from "./paths";
 import { extractHits } from "./recall";
 
 export interface IndexResult {
@@ -14,14 +14,12 @@ export async function refreshIndex(
 	scope: { workspace?: string | null; project?: string | null } = {},
 	timezone = "UTC",
 ): Promise<IndexResult> {
-	const compartment = alias ?? ANONYMOUS;
-	const projectArgs = scope.project
-		? { workspace: scope.workspace ?? "default", project: scope.project }
-		: {};
+	const project = scope.project ?? alias ?? ANONYMOUS;
+	const projectArgs = { workspace: scope.workspace ?? "default", project };
 	const query = {
 		query: "*",
 		kind: "compaction-summary",
-		path_prefix: `compactions/${compartment}/`,
+		path_prefix: "timeline/",
 		limit: 100,
 		...projectArgs,
 	};
@@ -32,17 +30,23 @@ export async function refreshIndex(
 		`# Compaction timeline — ${alias ?? "anonymous"}`,
 		"",
 		`generated_at: ${new Date().toISOString()}`,
+		`timezone: ${timezone}`,
 		"",
 		"Reverse chronological. Each entry links to the full compaction summary.",
-		"",
 	];
+	let currentDate = "";
 	for (const hit of hits) {
+		const date = localDateUtc(hit.stamp, timezone);
+		if (date !== currentDate) {
+			lines.push("", `## ${date}`, "");
+			currentDate = date;
+		}
 		const link = hit.path.replace(/\.md$/, "");
 		const when = hit.stamp ? `${hit.stamp.slice(0, 4)}-${hit.stamp.slice(4, 6)}-${hit.stamp.slice(6, 8)} ${hit.stamp.slice(9, 11)}:${hit.stamp.slice(11, 13)}Z` : hit.path;
 		const human = hit.stamp ? humanUtc(hit.stamp, timezone) : "";
 		lines.push(`- ${when}${human ? ` (${human})` : ""} — [[${link}]]${hit.title ? ` — ${hit.title}` : ""}`);
 	}
-	const path = indexPath(alias);
+	const path = indexPath();
 	const body = lines.join("\n");
 	const written = await client.call(
 		"memory_write_page",

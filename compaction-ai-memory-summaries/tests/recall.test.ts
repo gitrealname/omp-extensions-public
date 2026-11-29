@@ -3,9 +3,9 @@ import type { AiMemoryClient, CallResult } from "../src/client";
 import { extractHits, formatRecall, recall } from "../src/recall";
 
 const paths = [
-	"compactions/foo/s1/20260101T000000Z-aaaaaaaa.md",
-	"compactions/foo/s1/20260301T000000Z-bbbbbbbb.md",
-	"compactions/foo/s1/20260201T000000Z-cccccccc.md",
+	"timeline/2026-01-01/s1/20260101T000000Z-aaaaaaaa.md",
+	"timeline/2026-01-01/s1/20260301T000000Z-bbbbbbbb.md",
+	"timeline/2026-01-01/s1/20260201T000000Z-cccccccc.md",
 ];
 
 function fakeClient(calls: Array<{ tool: string; args: Record<string, unknown> }>): AiMemoryClient {
@@ -33,7 +33,12 @@ describe("recall", () => {
 		const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
 		const result = await recall(fakeClient(calls), { alias: "foo" }, { sessionId: "s1", alias: "foo", cwd: "D:/tmp" });
 		expect(result.hits.map(h => h.path)).toEqual([paths[1], paths[2], paths[0]]);
-		expect(calls[0].args).toMatchObject({ query: "*", kind: "compaction-summary", path_prefix: "compactions/foo/" });
+		expect(calls[0].args).toMatchObject({
+			query: "*",
+			kind: "compaction-summary",
+			workspace: "default",
+			project: "foo",
+		});
 	});
 
 	test("latest returns one and full fetches bodies", async () => {
@@ -49,27 +54,45 @@ describe("recall", () => {
 		expect(calls.some(c => c.tool === "memory_read_page")).toBe(true);
 	});
 
-	test("session scope uses a tag", async () => {
+	test("session scope uses a global text query", async () => {
 		const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
 		await recall(fakeClient(calls), { session_id: "abc" }, { sessionId: "s1", alias: null, cwd: "D:/tmp" });
-		expect(calls[0].args).toMatchObject({ tag: "session:abc" });
+		expect(calls[0].args).toMatchObject({ query: "abc", global: true });
+		expect(calls[0].args).not.toHaveProperty("project");
+		expect(calls[0].args).not.toHaveProperty("tag");
 	});
 
-	test("project scope targets the ledger project for query and read", async () => {
+	test("alias scope targets the alias project for query and read", async () => {
 		const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
 		const result = await recall(
 			fakeClient(calls),
 			{ alias: "foo", full: true },
-			{ sessionId: "s1", alias: "foo", cwd: "D:/tmp", workspace: "default", project: "compactions", timezone: "Europe/Paris" },
+			{
+				sessionId: "s1",
+				alias: "foo",
+				cwd: "D:/tmp",
+				workspace: "compactions",
+				anonymousProject: "_anonymous",
+				timezone: "Europe/Paris",
+			},
 		);
 		expect(calls[0].args).toMatchObject({
-			workspace: "default",
-			project: "compactions",
-			path_prefix: "compactions/foo/",
+			workspace: "compactions",
+			project: "foo",
 		});
-		expect(calls[1].args).toMatchObject({ workspace: "default", project: "compactions" });
-		expect(result.scope).toBe("compactions/alias foo");
+		expect(calls[1].args).toMatchObject({ workspace: "compactions", project: "foo" });
+		expect(result.scope).toBe("alias foo");
 		expect(result.timezone).toBe("Europe/Paris");
+	});
+
+	test("anonymous alias scope uses the configured anonymous project", async () => {
+		const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+		await recall(
+			fakeClient(calls),
+			{ alias: "_anonymous" },
+			{ sessionId: "s1", alias: null, cwd: "D:/tmp", workspace: "compactions", anonymousProject: "_misc" },
+		);
+		expect(calls[0].args).toMatchObject({ workspace: "compactions", project: "_misc" });
 	});
 
 	test("as_of filters by the path stamp", async () => {
@@ -82,9 +105,29 @@ describe("recall", () => {
 		expect(result.hits.map(h => h.path)).toEqual([paths[2], paths[0]]);
 	});
 
-	test("extractHits ignores malformed rows", () => {
-		expect(extractHits({ hits: [{ path: "a.md" }, { nope: true }, null] })).toEqual([
-			{ path: "a.md", title: undefined, snippet: undefined, stamp: "" },
+	test("extractHits ignores malformed rows and reads global hits", () => {
+		expect(extractHits({ hits: [{ path: "a.md" }, { nope: true }, null] })).toMatchObject([
+			{ path: "a.md", stamp: "" },
+		]);
+		expect(
+			extractHits({
+				global_hits: [
+					{
+						workspace_name: "compactions",
+						project_name: "foo",
+						path: "timeline/2026-01-01/s1/20260101T000000Z-aaaaaaaa.md",
+					},
+				],
+			}),
+		).toEqual([
+			{
+				path: "timeline/2026-01-01/s1/20260101T000000Z-aaaaaaaa.md",
+				title: undefined,
+				snippet: undefined,
+				workspace: "compactions",
+				project: "foo",
+				stamp: "20260101T000000Z",
+			},
 		]);
 	});
 

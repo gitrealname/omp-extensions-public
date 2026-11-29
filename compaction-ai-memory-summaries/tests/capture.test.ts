@@ -14,10 +14,11 @@ const entry = {
 describe("capture", () => {
 	test("builds an aliased record", () => {
 		const record = buildRecord(entry, "sess-1", "foo", "D:/tmp", DEFAULT_CONFIG)!;
-		expect(record.path).toBe("compactions/foo/sess-1/20261127T124501Z-01a21f4f.md");
+		expect(record.path).toBe("timeline/2026-11-27/sess-1/20261127T124501Z-01a21f4f.md");
 		expect(record.tags).toEqual(["compaction", "session:sess-1", "alias:foo"]);
 		expect(record.session_id).toBe("sess-1");
 		expect(record.title).toContain("20261127T124501Z (11/27/2026 07:45:01)");
+		expect(record.body).toContain("| cwd | D:/tmp |");
 		expect(record.body).toContain("| compacted_at_local | 11/27/2026 07:45:01 (America/New_York) |");
 		expect(record.body).toContain("| method | soft |");
 		expect(record.body).toContain("| tokens_before / after | 1234 / 456 |");
@@ -26,7 +27,7 @@ describe("capture", () => {
 
 	test("anonymous records carry no alias tag", () => {
 		const record = buildRecord(entry, "sess-1", null, "D:/tmp", DEFAULT_CONFIG)!;
-		expect(record.path).toBe("compactions/_anonymous/sess-1/20261127T124501Z-01a21f4f.md");
+		expect(record.path).toBe("timeline/2026-11-27/sess-1/20261127T124501Z-01a21f4f.md");
 		expect(record.tags).toEqual(["compaction", "session:sess-1"]);
 		expect(record.title).toContain("session sess-1");
 	});
@@ -58,16 +59,18 @@ describe("capture", () => {
 		expect(buildRecord({ ...entry, timestamp: "bad" }, "s1", null, "D:/tmp", DEFAULT_CONFIG)).toBeNull();
 	});
 
-	test("pageArgs targets a project without a session id", () => {
+	test("pageArgs targets the alias project without a session id", () => {
 		const record = buildRecord(entry, "sess-1", "foo", "D:/tmp", DEFAULT_CONFIG)!;
-		const args = pageArgs(record, mergeConfig({ workspace: "default", project: "compactions" }));
-		expect(args).toMatchObject({ workspace: "default", project: "compactions", path: record.path });
+		const args = pageArgs(record, mergeConfig({ workspace: "compactions" }));
+		expect(args).toMatchObject({ workspace: "compactions", project: "foo", path: record.path });
 		expect(args.session_id).toBeUndefined();
 	});
 
-	test("pageArgs keeps the session id for the cwd project", () => {
-		const record = buildRecord(entry, "sess-1", "foo", "D:/tmp", DEFAULT_CONFIG)!;
-		expect(pageArgs(record, DEFAULT_CONFIG)).toMatchObject({ session_id: "sess-1" });
+	test("pageArgs sends anonymous records to the anonymous project", () => {
+		const record = buildRecord(entry, "sess-1", null, "D:/tmp", DEFAULT_CONFIG)!;
+		const args = pageArgs(record, mergeConfig({ workspace: "compactions", anonymousProject: "_misc" }));
+		expect(args).toMatchObject({ workspace: "compactions", project: "_misc" });
+		expect(args.session_id).toBeUndefined();
 	});
 
 	test("truncates oversized summaries", () => {

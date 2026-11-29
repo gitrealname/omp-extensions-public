@@ -5,10 +5,16 @@ enabled: true
 command: ai-memory      # resolved from PATH
 dataDir: null           # optional --data-dir for the CLI
 
-# Set both to write to a separate workspace, e.g. compactions/ledger.
-# Leave null to use the cwd-derived project and session_id.
+# Each alias becomes a project in this workspace.
+# Example: workspace compactions, alias neon -> compactions/neon.
 workspace: null
-project: null
+
+# Project for sessions without an alias.
+anonymousProject: _anonymous
+
+# Skip compaction writes when no alias can be resolved.
+# false keeps a safety net; true enforces a clean alias-only ledger.
+requireAlias: false
 
 timezone: America/New_York   # IANA zone; ET/ETC/ET accepted
 
@@ -26,6 +32,13 @@ pending:
   enabled: true
   maxEntries: 50
   retryIntervalMs: 30000
+
+# Inject the latest alias checkpoint at the first prompt of a new or cleared
+# session. Resumed sessions already carry their history and are skipped.
+startupCheckpoint:
+  enabled: true
+  includeAnonymous: false   # anonymous projects can mix agents; off by default
+  maxChars: 1200
 
 # Additional regexes applied to summary text before storage.
 # Built-in credential patterns are always applied.

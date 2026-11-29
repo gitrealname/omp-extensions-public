@@ -5,6 +5,7 @@ import {
 	humanUtc,
 	indexPath,
 	isValidTimezone,
+	localDateUtc,
 	normalizeAlias,
 	normalizeTimezone,
 	pagePath,
@@ -46,22 +47,24 @@ describe("paths", () => {
 		expect(entryShortId(null)).toBe("00000000");
 	});
 
-	test("builds alias and anonymous paths", () => {
-		expect(pagePath("foo", "sess-1", "20261127T124501Z", "01a21f4f-aaaa")).toBe(
-			"compactions/foo/sess-1/20261127T124501Z-01a21f4f.md",
+	test("builds local-date timeline paths", () => {
+		expect(pagePath("sess-1", "20261127T124501Z", "01a21f4f-aaaa", "America/New_York")).toBe(
+			"timeline/2026-11-27/sess-1/20261127T124501Z-01a21f4f.md",
 		);
-		expect(pagePath(null, "sess-1", "20261127T124501Z", "01a21f4f")).toBe(
-			"compactions/_anonymous/sess-1/20261127T124501Z-01a21f4f.md",
-		);
+	});
+
+	test("uses the local calendar date, not the UTC date", () => {
+		expect(localDateUtc("20261128T035959Z", "America/New_York")).toBe("2026-11-27");
+		expect(localDateUtc("20261128T050000Z", "America/New_York")).toBe("2026-11-28");
+		expect(localDateUtc("20261128T050000Z", "UTC")).toBe("2026-11-28");
 	});
 
 	test("extracts a sortable stamp", () => {
-		expect(pathStamp("compactions/foo/s/20261127T124501Z-01a21f4f.md")).toBe("20261127T124501Z");
-		expect(pathStamp("compactions/foo/index.md")).toBe("");
+		expect(pathStamp("timeline/2026-11-27/s/20261127T124501Z-01a21f4f.md")).toBe("20261127T124501Z");
+		expect(pathStamp("timeline/2026-11-27/s/index.md")).toBe("");
 	});
 
-	test("builds the index path", () => {
-		expect(indexPath("foo")).toBe("compactions/foo/INDEX.md");
-		expect(indexPath(null)).toBe("compactions/_anonymous/INDEX.md");
+	test("builds the project-root index path", () => {
+		expect(indexPath()).toBe("INDEX.md");
 	});
 });

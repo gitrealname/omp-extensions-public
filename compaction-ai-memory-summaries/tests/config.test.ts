@@ -22,22 +22,26 @@ describe("config", () => {
 			command: "/opt/ai-memory",
 			dataDir: "/srv/memory",
 			workspace: "default",
-			project: "compactions",
+			anonymousProject: "_misc",
+			requireAlias: true,
 			timezone: "Europe/Paris",
 			alias: { static: "Foo", hubRegistry: false },
 			pending: { enabled: false, maxEntries: 5 },
+			startupCheckpoint: { enabled: false, includeAnonymous: true, maxChars: 500 },
 			redactPatterns: ["secret-\\w+"],
 		});
 		expect(cfg.enabled).toBe(false);
 		expect(cfg.command).toBe("/opt/ai-memory");
 		expect(cfg.dataDir).toBe("/srv/memory");
 		expect(cfg.workspace).toBe("default");
-		expect(cfg.project).toBe("compactions");
+		expect(cfg.anonymousProject).toBe("_misc");
+		expect(cfg.requireAlias).toBe(true);
 		expect(cfg.timezone).toBe("Europe/Paris");
 		expect(cfg.alias.static).toBe("Foo");
 		expect(cfg.alias.env).toBe(DEFAULT_CONFIG.alias.env);
 		expect(cfg.alias.hubRegistry).toBe(false);
 		expect(cfg.pending).toEqual({ enabled: false, maxEntries: 5, retryIntervalMs: 30000 });
+		expect(cfg.startupCheckpoint).toEqual({ enabled: false, includeAnonymous: true, maxChars: 500 });
 		expect(cfg.redactPatterns).toEqual(["secret-\\w+"]);
 	});
 
@@ -47,7 +51,8 @@ describe("config", () => {
 		expect(loaded.error).toBeUndefined();
 		expect(loaded.config.enabled).toBe(true);
 		expect(loaded.config.workspace).toBeNull();
-		expect(loaded.config.project).toBeNull();
+		expect(loaded.config.anonymousProject).toBe("_anonymous");
+		expect(loaded.config.requireAlias).toBe(false);
 		expect(loaded.config.timezone).toBe("America/New_York");
 	});
 

@@ -1,6 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { buildRecord, pageArgs } from "./capture";
+import { buildCheckpointText, isFreshSession, loadCheckpoint } from "./checkpoint";
 import { CliClient } from "./client";
 import { type Config, loadConfig } from "./config";
 import { resolveAlias } from "./identity";
@@ -13,7 +14,6 @@ const VERSION = "0.1.0";
 
 interface SessionState {
 	hash: string;
-	lastPath: string;
 }
 
 export default function compactionLedger(pi: ExtensionAPI): void {
@@ -31,6 +31,7 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 
 	const client = new CliClient(cfg);
 	const state = new Map<string, SessionState>();
+	let injectCheckpoint = false;
 
 	const sessionIdOf = (ctx: any): string => {
 		try {
@@ -43,17 +44,17 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 	const aliasOf = (ctx: any): string | null =>
 		resolveAlias({ ...cfg.alias, hubRegistry: cfg.alias.hubRegistry }, sessionIdOf(ctx)).alias;
 
-	const writeRecord = async (record: ReturnType<typeof buildRecord>, ctx: any, previousPath?: string) => {
+	const writeRecord = async (record: ReturnType<typeof buildRecord>, ctx: any) => {
 		if (!record) return;
 		const args = pageArgs(record, cfg);
-		if (previousPath) args.relations = { supersedes: [previousPath] };
+		// ai-memory accepts only causes/fixes/contradicts; compaction order comes from the path stamp.
 		const result = await client.call("memory_write_page", args, ctx.cwd);
 		if (!result.ok) {
 			pi.logger?.warn?.(`[compaction-ledger] write failed for ${record.path}: ${result.error}; queued in pending writes`);
 			enqueuePending(cfg, { tool: "memory_write_page", args, cwd: ctx.cwd });
 			return;
 		}
-		state.set(record.session_id, { hash: record.hash, lastPath: record.path });
+		state.set(record.session_id, { hash: record.hash });
 		log(`wrote ${record.path}`);
 	};
 
@@ -63,6 +64,10 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 		if (!entry) return;
 		const sessionId = sessionIdOf(ctx);
 		const alias = aliasOf(ctx);
+		if (cfg.requireAlias && !alias) {
+			pi.logger?.warn?.(`[compaction-ledger] no alias for ${sessionId}; skipped because requireAlias is set`);
+			return;
+		}
 		const record = buildRecord(entry, sessionId, alias, ctx.cwd, cfg);
 		if (!record) return;
 		const previous = state.get(sessionId);
@@ -70,7 +75,7 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 			log(`duplicate summary for ${sessionId}; skipped`);
 			return;
 		}
-		await writeRecord(record, ctx, previous?.lastPath);
+		await writeRecord(record, ctx);
 	};
 
 	let retryTimer: ReturnType<typeof setInterval> | undefined;
@@ -88,8 +93,15 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 		}
 	};
 
-	pi.on("session_start", () => {
+	pi.on("session_start", (_event, ctx) => {
+		injectCheckpoint = cfg.startupCheckpoint.enabled && isFreshSession(ctx);
 		void flush();
+	});
+	pi.on("session_clear", () => {
+		injectCheckpoint = cfg.startupCheckpoint.enabled;
+	});
+	pi.on("session_switch", (_event, ctx) => {
+		injectCheckpoint = cfg.startupCheckpoint.enabled && isFreshSession(ctx);
 	});
 	if (cfg.pending.enabled && cfg.pending.retryIntervalMs > 0) {
 		retryTimer = setInterval(() => void flush(), cfg.pending.retryIntervalMs);
@@ -98,6 +110,35 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", () => {
 		if (retryTimer) clearInterval(retryTimer);
 		retryTimer = undefined;
+	});
+
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (!injectCheckpoint || !cfg.startupCheckpoint.enabled) return;
+		if (event.reason !== "prompt") return;
+		if (ctx?.agent?.kind === "sub") return;
+		const alias = aliasOf(ctx);
+		if (!alias && !cfg.startupCheckpoint.includeAnonymous) return;
+		injectCheckpoint = false;
+		const project = alias ?? cfg.anonymousProject;
+		try {
+			const checkpoint = await loadCheckpoint(
+				client,
+				project,
+				ctx.cwd,
+				{ workspace: cfg.workspace ?? "default", project },
+				cfg.timezone,
+			);
+			if (!checkpoint) return;
+			return {
+				message: {
+					customType: "compaction-checkpoint",
+					content: buildCheckpointText(checkpoint, cfg.startupCheckpoint.maxChars),
+					display: false,
+				},
+			};
+		} catch (error) {
+			pi.logger?.warn?.(`[compaction-ledger] startup checkpoint failed: ${String(error)}`);
+		}
 	});
 
 	pi.on("session_compact", async (event, ctx) => {
@@ -115,8 +156,8 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 			"Recall saved OMP compaction summaries for an alias or a session, newest first. Uses `latest` for the current belief and `as_of` for a point-in-time view.",
 		approval: "read",
 		parameters: Type.Object({
-			alias: Type.Optional(Type.String({ description: "alias compartment, e.g. `foo`" })),
-			session_id: Type.Optional(Type.String({ description: "exact session id; spans all alias compartments" })),
+			alias: Type.Optional(Type.String({ description: "alias project, e.g. `foo`" })),
+			session_id: Type.Optional(Type.String({ description: "exact session id; spans all alias projects" })),
 			latest: Type.Optional(Type.Boolean({ description: "return only the newest summary" })),
 			as_of: Type.Optional(Type.String({ description: "ISO timestamp cutoff (page write time)" })),
 			full: Type.Optional(Type.Boolean({ description: "include full summary bodies" })),
@@ -140,7 +181,7 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 						alias: aliasOf(ctx),
 						cwd: ctx.cwd,
 						workspace: cfg.workspace,
-						project: cfg.project,
+						anonymousProject: cfg.anonymousProject,
 						timezone: cfg.timezone,
 					},
 				);
@@ -155,10 +196,10 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 		name: "compaction_index",
 		label: "Build compaction timeline",
 		description:
-			"Generate or refresh `compactions/<alias>/INDEX.md`, a reverse-chronological clickable timeline of compaction summaries for the alias.",
+			"Generate or refresh `INDEX.md` in the alias project, a reverse-chronological clickable timeline of compaction summaries for that alias.",
 		approval: "write",
 		parameters: Type.Object({
-			alias: Type.Optional(Type.String({ description: "alias compartment; defaults to the current session alias" })),
+			alias: Type.Optional(Type.String({ description: "alias project; defaults to the current session alias" })),
 			anonymous: Type.Optional(Type.Boolean({ description: "build the `_anonymous` timeline instead of an alias one" })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -174,7 +215,7 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 					client,
 					alias,
 					ctx.cwd,
-					{ workspace: cfg.workspace, project: cfg.project },
+					{ workspace: cfg.workspace, project: alias ?? cfg.anonymousProject },
 					cfg.timezone,
 				);
 				return {
