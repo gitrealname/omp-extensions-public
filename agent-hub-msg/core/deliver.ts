@@ -20,7 +20,7 @@ export const MAX_HOPS = 6;
  *  per-frame subject line with italic metadata bracket. v5: anchor names the
  *  reply parameter (msg_reply(id: <the id>)) after models repeatedly blended
  *  msg_send's shape into msg_reply and dropped replies. */
-export const ETIQUETTE_VERSION = 6;
+export const ETIQUETTE_VERSION = 7;
 
 export interface Bundle {
 	from: string;

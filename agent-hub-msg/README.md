@@ -90,6 +90,14 @@ applies to all replies (terminal threads close in silence, not by ack);
 `msg_reply` defaults to sender-only — `all: true` is for answers that
 genuinely need every thread participant (rule 13).
 
+**Corrections (v7, rule 16):** a sender that learns an already-sent mail is
+wrong must fire a one-line hold into that thread **first** — `msg_reply` with
+`inReplyTo` = the wrong mail's id — naming the wrong claim and saying a
+corrected version follows. The research for that corrected version happens
+**after** the hold, so the recipient stops acting on bad data immediately
+instead of digging in the wrong direction. The corrected mail follows in the
+same thread; silently sending it later, or hedging, is not a retraction.
+
 **Unanswered-mail reminders:** mail delivered but never answered
 (`answeredIds` in `state.json`) is re-injected after compaction and on
 restore (`triggerTurn`) so an agent that forgot — e.g. context compacted

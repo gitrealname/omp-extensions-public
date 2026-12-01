@@ -510,3 +510,13 @@ describe("one-shot reminder (v6)", () => {
 		expect(pendingFor(root, SID, SID).map(x => x.id)).not.toContain(old.id); // silently closed
 	});
 });
+
+describe("etiquette instructions", () => {
+	it("carry the correction rule and keep numeric order (v7, rule 16)", () => {
+		const { instructionsText } = require("../core/api") as typeof import("../core/api");
+		const text = instructionsText(EXT_DIR);
+		expect(text).toContain("**Retract before you research.**");
+		expect(text.indexOf("\n15. ")).toBeGreaterThan(-1);
+		expect(text.indexOf("\n15. ")).toBeLessThan(text.indexOf("\n16. "));
+	});
+});
