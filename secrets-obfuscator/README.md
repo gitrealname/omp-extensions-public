@@ -100,7 +100,7 @@ Fatal, breaker closes:
 3. root is not a map, or `mappings` is not a map
 4. `mappings` missing, or empty after validation
 5. label outside `[A-Z0-9_]`
-6. a label with an empty value, or a value that is not a string
+6. a label with an empty value, or a value that is a map (a list of scalars is fine)
 7. one value listed under two labels
 8. two values sharing one alias
 
@@ -138,6 +138,11 @@ mappings:
 1. Create the file.
 2. Add one entry per secret.
 3. Restart omp.
+
+Values are taken exactly as written, whatever YAML would resolve them to: an
+unquoted `5550100` is the string `5550100` and `0042` keeps its leading zeros.
+Numbers, phone numbers and account numbers need no quotes — quoting them is
+also fine. Only `~`/`null` is read as "no value".
 
 A rotated secret keeps its label and gains a value. Old sessions stay masked
 with the old tag, new sessions use the new one, and each alias restores the

@@ -18,7 +18,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parse as parseYaml } from "yaml";
+import { isMap, isScalar, isSeq, parseDocument, type Scalar } from "yaml";
 import { aliasFor, type Mapping } from "./mask";
 
 export interface Config {
@@ -33,6 +33,27 @@ export function configPath(): string {
 
 /** Labels must be safe to emit into JSON strings and prose alike. */
 const labelRe = /^[A-Z0-9_]{1,64}$/;
+
+/** A label node as text. A non-scalar key cannot be a label. */
+function keyText(node: unknown): string {
+	return isScalar(node) ? String((node as Scalar).value ?? "") : "";
+}
+
+/**
+ * The exact text a scalar was written with.
+ *
+ * Plain scalars are sliced out of the source: YAML resolves `42` to the number
+ * 42 and `0042` to 42, and either spelling is the secret the user meant.
+ * Quoted and block scalars are exact once unquoted, so their parsed value is
+ * used.
+ */
+function scalarText(node: Scalar, src: string): string {
+	if (node.type !== "PLAIN") return node.value == null ? "" : String(node.value);
+	// `~` and `null` in plain form are YAML's null, not a secret to mask.
+	if (node.value === null) return "";
+	if (!node.range) return String(node.value);
+	return src.slice(node.range[0], node.range[1]);
+}
 
 /**
  * Call onChange after the config file changes.
@@ -97,9 +118,14 @@ export function loadConfig(): { config: Config; errors: string[]; warnings: stri
 	const file = configPath();
 	const errors: string[] = [];
 	const warnings: string[] = [];
-	let raw: unknown;
+	let src: string;
+	let doc: ReturnType<typeof parseDocument>;
 	try {
-		raw = parseYaml(fs.readFileSync(file, "utf8"));
+		src = fs.readFileSync(file, "utf8");
+		doc = parseDocument(src);
+		// parseDocument collects instead of throwing; surface the first error
+		// through the same redacted message path as a read failure.
+		if (doc.errors.length > 0) throw doc.errors[0];
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException).code;
 		if (code === "ENOENT") {
@@ -120,8 +146,8 @@ export function loadConfig(): { config: Config; errors: string[]; warnings: stri
 		return { config: { mappings: [] }, errors, warnings };
 	}
 
-	const root = raw;
-	if (root === null || typeof root !== "object" || Array.isArray(root)) {
+	const root = doc.contents;
+	if (!isMap(root)) {
 		errors.push(`config root must be a map with a "mappings" key: ${file}`);
 		return { config: { mappings: [] }, errors, warnings };
 	}
@@ -129,14 +155,15 @@ export function loadConfig(): { config: Config; errors: string[]; warnings: stri
 	const mappings: Mapping[] = [];
 	const byAlias = new Map<string, string>();
 	const labelByValue = new Map<string, string>();
-	const section = (root as Record<string, unknown>).mappings;
+	const section = root.items.find(pair => keyText(pair.key) === "mappings")?.value ?? null;
 
-	if (section === undefined || section === null) {
+	if (section === null) {
 		errors.push(`no "mappings" section in ${file}`);
-	} else if (typeof section !== "object" || Array.isArray(section)) {
+	} else if (!isMap(section)) {
 		errors.push(`"mappings" must be a map: label -> value or list of values`);
 	} else {
-		for (const [label, rawValue] of Object.entries(section as Record<string, unknown>)) {
+		for (const pair of section.items) {
+			const label = keyText(pair.key);
 			if (!labelRe.test(label)) {
 				errors.push(`invalid label "${label}": must match ${labelRe.source}`);
 				continue;
@@ -145,9 +172,22 @@ export function loadConfig(): { config: Config; errors: string[]; warnings: stri
 			// One label can carry several values. A rotated password keeps its
 			// label and gains a value, so old and new sessions both mask.
 			const values: string[] = [];
-			if (typeof rawValue === "string") values.push(rawValue);
-			else if (Array.isArray(rawValue)) {
-				for (const v of rawValue) if (typeof v === "string") values.push(v);
+			const valueNode = pair.value;
+			if (isScalar(valueNode)) {
+				const text = scalarText(valueNode, src);
+				if (text) values.push(text);
+			} else if (isSeq(valueNode)) {
+				for (const item of valueNode.items) {
+					if (!isScalar(item)) {
+						errors.push(`"${label}" list item must be a scalar`);
+						continue;
+					}
+					const text = scalarText(item, src);
+					if (text) values.push(text);
+				}
+			} else if (valueNode !== null) {
+				errors.push(`"${label}" must be a scalar or a list of scalars`);
+				continue;
 			}
 			if (values.length === 0) {
 				errors.push(`"${label}" has no value: expected a string or a list of strings`);
