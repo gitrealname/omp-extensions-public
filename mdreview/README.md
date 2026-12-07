@@ -75,8 +75,9 @@ env:
   MDREVIEW_PLANNOTATOR_DIR: "D:/path/to/@plannotator/pi-extension"
 ```
 
-Running the official extension on an omp fork also needs the resolution
-overrides in `../plannotator-compat/`.
+On an omp fork no compat layer is needed for the official extension:
+the fork's legacy-Pi compat remaps its `@earendil-works/*` imports at
+load time (see `../plannotator-compat/`).
 
 ## Architecture
 
