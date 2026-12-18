@@ -4,6 +4,7 @@ Record every OMP compaction summary into [ai-memory](https://github.com/akitaonr
 
 - One ai-memory project per alias, under workspace `compactions`.
 - One page per compaction, under `timeline/<YYYY-MM-DD>/<session_id>/` in that project.
+- OMP 19.7+ context-shake / spotlight reductions are recorded too: OMP persists them as custom entries whose `customType` matches `shake-*` (currently `shake-delta-v1`). The extension watches for new ones and writes a page per reduction with the same timeline layout and a `context-shake` tag.
 - The date folder uses the configured timezone, default `America/New_York`.
 - Sessions without an alias go to the `_anonymous` project.
 - Pages carry `session:<id>` tags, so session recall spans alias moves and anonymous runs.
@@ -120,6 +121,7 @@ Or register the directory in the OMP extensions list. Disable by removing it fro
 ## Behaviour
 
 - Captures on `session_compact`. Subagent sessions are skipped by default.
+- Context-shake / spotlight reductions are scanned from the session entries on `session_start`, `session_switch`, `auto_compaction_end` (actions `shake` / `spotlight`) and `agent_end`. An entry is matched when `type` is `custom` and `customType` starts with `shake-` / `shake_` / `shake.` (prefix match keeps future versions such as `shake-delta-v2` working). Entries that already existed when the extension loaded are ignored, so a restart never backfills history; each new entry is written once and keyed by its entry id. Manual `/compact shake` is covered by the `agent_end` scan.
 - Each page records the session cwd, because summary paths are cwd-relative and an alias project can span sessions with different cwds.
 - On the first prompt of a new or cleared session, injects the latest checkpoint for the resolved alias. A resumed session is skipped because its history is already loaded. Anonymous projects are skipped unless `startupCheckpoint.includeAnonymous` is true.
 - The checkpoint contains a stock `memory_read_page` call, not the extension tool, so any agent can use it.

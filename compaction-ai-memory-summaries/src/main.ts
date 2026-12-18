@@ -1,6 +1,6 @@
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { buildRecord, pageArgs } from "./capture";
+import { buildRecord, buildShakeRecord, isShakeEntry, newShakeEntriesFor, pageArgs } from "./capture";
 import { buildCheckpointText, isFreshSession, loadCheckpoint } from "./checkpoint";
 import { CliClient } from "./client";
 import { type Config, loadConfig } from "./config";
@@ -31,6 +31,8 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 
 	const client = new CliClient(cfg);
 	const state = new Map<string, SessionState>();
+	const shakeSeen = new Map<string, Set<string>>();
+	const loadedAt = Date.now();
 	let injectCheckpoint = false;
 
 	const sessionIdOf = (ctx: any): string => {
@@ -44,18 +46,18 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 	const aliasOf = (ctx: any): string | null =>
 		resolveAlias({ ...cfg.alias, hubRegistry: cfg.alias.hubRegistry }, sessionIdOf(ctx)).alias;
 
-	const writeRecord = async (record: ReturnType<typeof buildRecord>, ctx: any) => {
-		if (!record) return;
+	const writeRecord = async (record: ReturnType<typeof buildRecord>, ctx: any): Promise<boolean> => {
+		if (!record) return false;
 		const args = pageArgs(record, cfg);
 		// ai-memory accepts only causes/fixes/contradicts; compaction order comes from the path stamp.
 		const result = await client.call("memory_write_page", args, ctx.cwd);
 		if (!result.ok) {
 			pi.logger?.warn?.(`[compaction-ledger] write failed for ${record.path}: ${result.error}; queued in pending writes`);
 			enqueuePending(cfg, { tool: "memory_write_page", args, cwd: ctx.cwd });
-			return;
+			return false;
 		}
-		state.set(record.session_id, { hash: record.hash });
 		log(`wrote ${record.path}`);
+		return true;
 	};
 
 	const handleCompact = async (event: any, ctx: any): Promise<void> => {
@@ -75,7 +77,40 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 			log(`duplicate summary for ${sessionId}; skipped`);
 			return;
 		}
-		await writeRecord(record, ctx);
+		if (await writeRecord(record, ctx)) state.set(sessionId, { hash: record.hash });
+	};
+
+	let scanningShakes = false;
+	const scanShakes = async (ctx: any): Promise<void> => {
+		if (scanningShakes) return;
+		if (!cfg.includeSubagents && ctx?.agent?.kind === "sub") return;
+		scanningShakes = true;
+		try {
+			const entries = ctx?.sessionManager?.getEntries?.();
+			if (!Array.isArray(entries)) return;
+			const sessionId = sessionIdOf(ctx);
+			let seen = shakeSeen.get(sessionId);
+			if (!seen) {
+				seen = new Set<string>();
+				shakeSeen.set(sessionId, seen);
+			}
+			// Entries older than loadedAt only seed `seen`, so a fresh process never backfills history.
+			for (const entry of newShakeEntriesFor(entries, seen, loadedAt)) {
+				const id = typeof entry.id === "string" ? entry.id : "";
+				if (id) seen.add(id);
+				const alias = aliasOf(ctx);
+				if (cfg.requireAlias && !alias) {
+					pi.logger?.warn?.(`[compaction-ledger] no alias for ${sessionId}; skipped shake because requireAlias is set`);
+					continue;
+				}
+				const record = buildShakeRecord(entry, sessionId, alias, ctx.cwd ?? "", cfg);
+				if (record) await writeRecord(record, ctx);
+			}
+		} catch (error) {
+			pi.logger?.warn?.(`[compaction-ledger] shake capture failed: ${String(error)}`);
+		} finally {
+			scanningShakes = false;
+		}
 	};
 
 	let retryTimer: ReturnType<typeof setInterval> | undefined;
@@ -96,12 +131,20 @@ export default function compactionLedger(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		injectCheckpoint = cfg.startupCheckpoint.enabled && isFreshSession(ctx);
 		void flush();
+		void scanShakes(ctx);
 	});
 	pi.on("session_clear", () => {
 		injectCheckpoint = cfg.startupCheckpoint.enabled;
 	});
 	pi.on("session_switch", (_event, ctx) => {
 		injectCheckpoint = cfg.startupCheckpoint.enabled && isFreshSession(ctx);
+		void scanShakes(ctx);
+	});
+	pi.on("auto_compaction_end", (event, ctx) => {
+		if (event?.action === "shake" || event?.action === "spotlight") void scanShakes(ctx);
+	});
+	pi.on("agent_end", (_event, ctx) => {
+		void scanShakes(ctx);
 	});
 	if (cfg.pending.enabled && cfg.pending.retryIntervalMs > 0) {
 		retryTimer = setInterval(() => void flush(), cfg.pending.retryIntervalMs);
