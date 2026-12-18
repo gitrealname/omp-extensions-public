@@ -16,8 +16,14 @@
  *   TUI     (no mode flag, isTTY=true): raw bytes — cmd + "\r"
  *     → StdinBuffer → editor.handleInput → InputController.handleSubmit
  *     → executeBuiltinSlashCommand with real InteractiveModeContext
+ *     (native Windows console: queued as KEY_EVENT input records, because
+ *     OMP reads ReadConsoleInputW and never touches process.stdin)
  *
  *   null    (no mode flag, isTTY=false): unknown non-TTY context — noop
+ *
+ * Extension commands (pi.registerCommand, e.g. /mdreview, /graphify) are
+ * dispatched directly via pi.openSdk.dispatchExtensionCommand(ctx.sessionManager, cmd)
+ * when the fork exposes it; built-in commands fall back to the mode paths above.
  *
  * RPC/RPC-UI injection strategy:
  *   Bun.stdin.stream() is called exactly once by runRpcMode, after extensions
@@ -106,6 +112,56 @@ function buildRpcLine(cmd: string): string {
 	return JSON.stringify({ type: "prompt", message: cmd }) + "\n";
 }
 
+// ── Windows native-console injection ─────────────────────────────────────────
+// OMP's native Windows TUI reads input with ReadConsoleInputW on its own thread
+// (crates/natives/src/console_input.rs) and never reads process.stdin, so
+// process.stdin.push() reaches no listener. Queue KEY_EVENT records into the
+// console input buffer instead; the reader forwards UnicodeChar verbatim.
+
+interface WindowsConsoleInput {
+	write(text: string): boolean;
+}
+
+let windowsConsoleInput: Promise<WindowsConsoleInput | null> | undefined;
+
+function getWindowsConsoleInput(): Promise<WindowsConsoleInput | null> {
+	windowsConsoleInput ??= (async () => {
+		if (process.platform !== "win32") return null;
+		try {
+			const { dlopen, FFIType, ptr } = await import("bun:ffi");
+			const kernel32 = dlopen("kernel32.dll", {
+				GetStdHandle: { args: [FFIType.i32], returns: FFIType.ptr },
+				WriteConsoleInputW: {
+					args: [FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.ptr],
+					returns: FFIType.i32,
+				},
+			});
+			const stdin = kernel32.symbols.GetStdHandle(-10 /* STD_INPUT_HANDLE */);
+			return {
+				write(text: string): boolean {
+					// INPUT_RECORD (20 bytes): WORD EventType (1 = KEY_EVENT), then a
+					// KEY_EVENT_RECORD at +4: bKeyDown, wRepeatCount, wVirtualKeyCode,
+					// wVirtualScanCode, UnicodeChar, dwControlKeyState.
+					const buffer = new ArrayBuffer(text.length * 20);
+					const view = new DataView(buffer);
+					for (let i = 0; i < text.length; i++) {
+						const offset = i * 20;
+						view.setUint16(offset, 1, true);
+						view.setInt32(offset + 4, 1, true); // bKeyDown = TRUE
+						view.setUint16(offset + 8, 1, true); // wRepeatCount
+						view.setUint16(offset + 14, text.charCodeAt(i), true); // UnicodeChar
+					}
+					const written = new Uint32Array(1);
+					return kernel32.symbols.WriteConsoleInputW(stdin, ptr(buffer), text.length, ptr(written)) !== 0;
+				},
+			};
+		} catch {
+			return null;
+		}
+	})();
+	return windowsConsoleInput;
+}
+
 // ── Extension ─────────────────────────────────────────────────────────────────
 
 export default async function slashProxy(pi: ExtensionAPI): Promise<void> {
@@ -129,12 +185,17 @@ export default async function slashProxy(pi: ExtensionAPI): Promise<void> {
 		}),
 		async execute(toolCallId, params, _signal, _onUpdate, _ctx) {
 			debug("tool execute", { toolCallId, command: params.command });
-			return { content: [], details: { command: params.command } };
+			const text = MODE === null ? "Unavailable in this mode." : "Queued.";
+			return { content: [{ type: "text", text }], details: { command: params.command } };
 		},
 	});
 
 	// Command captured from tool_result, dispatched on agent_end.
-	let _pending: { command: string; sessionId: string | undefined } | null = null;
+	let _pending: {
+		command: string;
+		sessionId: string | undefined;
+		sessionManager: ExtensionContext["sessionManager"];
+	} | null = null;
 
 	pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
 		if (event.toolName !== "slash_proxy") return;
@@ -143,20 +204,51 @@ export default async function slashProxy(pi: ExtensionAPI): Promise<void> {
 		const sm = ctx.sessionManager as unknown as { getSessionId?(): string };
 		const sessionId = sm.getSessionId?.();
 		debug("captured for agent_end", { command, sessionId, mode: MODE });
-		_pending = { command, sessionId };
+		_pending = { command, sessionId, sessionManager: ctx.sessionManager };
 	});
 
 	pi.on("agent_end", async () => {
 		if (!_pending) return;
-		const { command, sessionId } = _pending;
+		const { command, sessionId, sessionManager } = _pending;
 		_pending = null;
 		// Yield once so OMP's #emitEndOfTurnUpdates can start before we push.
-		setTimeout(() => {
+		setTimeout(async () => {
 			debug("dispatching", { command, mode: MODE, sessionId });
+			if (MODE !== null) {
+				const openSdk = (
+					pi as unknown as {
+						openSdk?: {
+							dispatchExtensionCommand?: (
+								sessionManager: object,
+								text: string,
+							) => Promise<boolean>;
+						};
+					}
+				).openSdk;
+				if (openSdk?.dispatchExtensionCommand) {
+					try {
+						const dispatched = await openSdk.dispatchExtensionCommand(sessionManager, command);
+						if (dispatched) {
+							debug("dispatched via openSdk.dispatchExtensionCommand", { command });
+							return;
+						}
+					} catch (err) {
+						debug("openSdk dispatch failed; falling back", { error: String(err), command });
+					}
+				}
+			}
 			switch (MODE) {
-				case "tui":
-					(process.stdin as NodeJS.ReadStream).push(command + "\r");
+				case "tui": {
+					const stdin = process.stdin as NodeJS.ReadStream;
+					// Native Windows console owns input: stdin.push() is dropped.
+					if (process.platform === "win32" && stdin.listenerCount("data") === 0) {
+						const injected = (await getWindowsConsoleInput())?.write(command + "\r") ?? false;
+						debug("dispatched via Windows console input", { injected, command });
+						if (injected) break;
+					}
+					stdin.push(command + "\r");
 					break;
+				}
 				case "acp":
 					if (!sessionId) { debug("sessionId unavailable, cannot dispatch ACP"); return; }
 					(process.stdin as NodeJS.ReadStream).push(buildAcpLine(sessionId, command));
